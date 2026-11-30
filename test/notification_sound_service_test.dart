@@ -169,47 +169,50 @@ void main() {
     );
   });
 
-  test('special alerts have distinct sounds and other events use the default', () {
-    expect(
-      NotificationSoundService.soundForNotification(
-        _notification(1, 'movement:unauthorized:1:2:3', priority: 'high'),
-      ),
-      NotificationSound.unauthorizedMovement,
-    );
-    expect(
-      NotificationSoundService.soundForNotification(
-        _notification(2, 'movement:unauthorized:1:2:4'),
-      ),
-      isNull,
-    );
-    expect(
-      NotificationSoundService.soundForNotification(
-        _notification(3, 'tracker-departure-unreachable:1:2:3'),
-      ),
-      NotificationSound.scheduledDepartureReminder,
-    );
-    expect(
-      NotificationSoundService.soundForNotification(
-        _notification(4, 'departure-overdue:1:2:3'),
-      ),
-      NotificationSound.overdueDepartureWarning,
-    );
-    expect(
-      NotificationSoundService.soundForNotification(
-        _notification(5, 'trip-connectivity-recovered:1'),
-      ),
-      NotificationSound.scheduledDepartureReminder,
-    );
-    expect(
-      NotificationSoundService.soundForNotification(
-        _notification(6, 'sync:success:1'),
-      ),
-      NotificationSound.scheduledDepartureReminder,
-    );
-  });
+  test(
+    'special alerts have distinct sounds and other events use the default',
+    () {
+      expect(
+        NotificationSoundService.soundForNotification(
+          _notification(1, 'movement:unauthorized:1:2:3', priority: 'high'),
+        ),
+        NotificationSound.unauthorizedMovement,
+      );
+      expect(
+        NotificationSoundService.soundForNotification(
+          _notification(2, 'movement:unauthorized:1:2:4'),
+        ),
+        isNull,
+      );
+      expect(
+        NotificationSoundService.soundForNotification(
+          _notification(3, 'tracker-departure-unreachable:1:2:3'),
+        ),
+        NotificationSound.scheduledDepartureReminder,
+      );
+      expect(
+        NotificationSoundService.soundForNotification(
+          _notification(4, 'departure-overdue:1:2:3'),
+        ),
+        NotificationSound.overdueDepartureWarning,
+      );
+      expect(
+        NotificationSoundService.soundForNotification(
+          _notification(5, 'trip-connectivity-recovered:1'),
+        ),
+        NotificationSound.scheduledDepartureReminder,
+      );
+      expect(
+        NotificationSoundService.soundForNotification(
+          _notification(6, 'sync:success:1'),
+        ),
+        NotificationSound.scheduledDepartureReminder,
+      );
+    },
+  );
 
   test(
-    'unknown notifications and repeated bursts do not play extra sounds',
+    'distinct notifications each play once, including in the same refresh',
     () async {
       final initial = [_notification(1, 'ordinary-trip-update')];
       await service.savePreferences(
@@ -232,12 +235,16 @@ void main() {
           ...initial,
           _notification(2, 'movement:pretrip:1:2:3'),
           _notification(3, 'departure-overdue:1:2:3'),
+          _notification(4, 'trip-action:1:return-started:1'),
+          {..._notification(5, 'trip-action:1:completed:1'), 'is_read': true},
         ],
       );
 
       expect(player.sounds, [
         NotificationSound.scheduledDepartureReminder,
         NotificationSound.approvedMovementBeforeStart,
+        NotificationSound.overdueDepartureWarning,
+        NotificationSound.scheduledDepartureReminder,
       ]);
     },
   );

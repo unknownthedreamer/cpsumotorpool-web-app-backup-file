@@ -41,6 +41,7 @@ class _DriverDashboardState extends State<DriverDashboard>
   bool _isPageVisible = true;
   bool _isRefreshRunning = false;
   Map<String, dynamic>? _activeTrip;
+  int _activeTripRequest = 0;
   int _myTripsCount = 0;
   int _scheduledTripsCount = 0;
   int _historyTripsCount = 0;
@@ -48,6 +49,8 @@ class _DriverDashboardState extends State<DriverDashboard>
   final _notificationUpdates = NotificationUpdates();
   String _driverFirstName = 'Driver';
   List<Map<String, dynamic>> _notifications = const [];
+  Future<void>? _notificationRequest;
+  int _inboxRevision = 0;
   Timer? _refreshTimer;
 
   @override
@@ -59,12 +62,14 @@ class _DriverDashboardState extends State<DriverDashboard>
     _loadNotifications();
     _loadDriverName();
     _refreshTimer = Timer.periodic(const Duration(seconds: 15), (_) {
-      if (!mounted || !_isPageVisible || _isRefreshRunning) {
+      if (!mounted || !_isPageVisible) {
         return;
       }
-      _loadActiveTrip(background: true);
-      _loadTripCounts(background: true);
-      _loadNotifications(background: true);
+      _loadNotifications();
+      if (!_isRefreshRunning) {
+        _loadActiveTrip(background: true);
+        _loadTripCounts(background: true);
+      }
     });
   }
 
@@ -72,10 +77,10 @@ class _DriverDashboardState extends State<DriverDashboard>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       _isPageVisible = true;
+      _loadNotifications();
       if (!_isRefreshRunning) {
         _loadActiveTrip(background: true);
         _loadTripCounts(background: true);
-        _loadNotifications(background: true);
       }
     } else if (state == AppLifecycleState.inactive ||
         state == AppLifecycleState.paused ||
@@ -112,6 +117,7 @@ class _DriverDashboardState extends State<DriverDashboard>
       }
       _isRefreshRunning = true;
     }
+    final request = ++_activeTripRequest;
 
     try {
       final trips = await TripService.getMyTrips();
@@ -119,7 +125,7 @@ class _DriverDashboardState extends State<DriverDashboard>
       Map<String, dynamic>? nextScheduledTrip;
       for (final trip in trips.whereType<Map>()) {
         final candidate = Map<String, dynamic>.from(trip);
-        if (DriverTripLifecycle.hasActuallyStarted(candidate)) {
+        if (DriverTripLifecycle.isActive(candidate)) {
           nextActiveTrip = candidate;
           break;
         }
@@ -130,7 +136,7 @@ class _DriverDashboardState extends State<DriverDashboard>
       }
       nextActiveTrip ??= nextScheduledTrip;
 
-      if (!mounted) return;
+      if (!mounted || request != _activeTripRequest) return;
       final changed = _activeTrip == null && nextActiveTrip == null
           ? false
           : _activeTrip != nextActiveTrip;
@@ -143,7 +149,7 @@ class _DriverDashboardState extends State<DriverDashboard>
     } catch (error) {
       debugPrint('Dashboard._loadActiveTrip error: $error');
       if (background) return;
-      if (!mounted) return;
+      if (!mounted || request != _activeTripRequest) return;
       setState(() {
         _activeTrip = null;
         _isLoadingActiveTrip = false;
@@ -226,13 +232,14 @@ class _DriverDashboardState extends State<DriverDashboard>
     }
   }
 
-  Future<void> _loadNotifications({bool background = false}) async {
-    try {
-      final notificationsResult = await NotificationService.getNotifications();
+  Future<void> _loadNotifications() => _notificationRequest ??=
+      _fetchNotifications().whenComplete(() => _notificationRequest = null);
 
-      final count = notificationsResult
-          .where((n) => n['is_read'] != true)
-          .length;
+  Future<void> _fetchNotifications() async {
+    try {
+      final revision = _inboxRevision;
+      final notificationsResult = await NotificationService.getNotifications();
+      if (!mounted || revision != _inboxRevision) return;
       final notifications = notificationsResult
           .map<Map<String, dynamic>>(
             (item) => {
@@ -247,6 +254,7 @@ class _DriverDashboardState extends State<DriverDashboard>
           )
           .toList();
 
+      _publishNotifications(notifications);
       try {
         final accountScope = await AuthService.getNotificationAccountScope();
         if (accountScope != null) {
@@ -263,23 +271,37 @@ class _DriverDashboardState extends State<DriverDashboard>
       } catch (error) {
         debugPrint('Driver notification sound processing failed: $error');
       }
-
-      if (!mounted) return;
-
-      {
-        setState(() {
-          _notificationCount = count;
-          _notifications = notifications;
-        });
-      }
     } catch (error) {
       debugPrint('Dashboard._loadNotifications error: $error');
-      if (background) return;
-      if (!mounted) return;
-      setState(() {
-        // Keep the last successful inbox while a request fails.
-      });
     }
+  }
+
+  void _publishNotifications(List<Map<String, dynamic>> items) {
+    setState(() {
+      _notifications = items;
+      _notificationCount = items
+          .where((item) => item['is_read'] != true)
+          .length;
+    });
+  }
+
+  Future<void> _updateNotification(int id, {bool delete = false}) async {
+    if (delete) {
+      await NotificationService.deleteNotification(id);
+    } else {
+      await NotificationService.markAsRead(id);
+    }
+    if (!mounted) return;
+    _inboxRevision++;
+    _publishNotifications([
+      for (final item in _notifications)
+        if (int.tryParse('${item['id']}') != id)
+          item
+        else if (!delete)
+          {...item, 'is_read': true},
+    ]);
+    await _notificationRequest;
+    if (mounted) await _loadNotifications();
   }
 
   void _showNotificationsDialog() {
@@ -289,14 +311,8 @@ class _DriverDashboardState extends State<DriverDashboard>
         return NotificationDialog(
           notifications: _notifications,
           loadNotifications: NotificationService.getNotifications,
-          onDelete: (id) async {
-            await NotificationService.deleteNotification(id);
-            if (mounted) await _loadNotifications();
-          },
-          onAcknowledge: (id) async {
-            await NotificationService.markAsRead(id);
-            if (mounted) await _loadNotifications();
-          },
+          onDelete: (id) => _updateNotification(id, delete: true),
+          onAcknowledge: _updateNotification,
         );
       },
     );
@@ -348,31 +364,10 @@ class _DriverDashboardState extends State<DriverDashboard>
     return '$origin to $destination';
   }
 
-  String _activeActionLabel(Map<String, dynamic> trip) {
-    if (!DriverTripLifecycle.hasActuallyStarted(trip)) return 'Start Trip';
-    final movements =
-        (trip['movements'] is List ? trip['movements'] as List : const [])
-            .whereType<Map>()
-            .toList();
-    final outboundMatches = movements
-        .where((item) => '${item['movement_no']}' == '1')
-        .toList();
-    final returnMatches = movements
-        .where((item) => '${item['movement_no']}' == '2')
-        .toList();
-    final outbound = outboundMatches.isEmpty ? null : outboundMatches.first;
-    final returnMovement = returnMatches.isEmpty ? null : returnMatches.first;
-    if ('${returnMovement?['status'] ?? ''}' == 'active') {
-      return 'End Return Trip';
-    }
-    if ('${outbound?['status'] ?? ''}' == 'active') {
-      return 'End Trip';
-    }
-    if ('${outbound?['status'] ?? ''}' == 'completed') {
-      return 'Start Return Trip';
-    }
-    return 'End Trip';
-  }
+  String? _activeActionLabel(Map<String, dynamic> trip) =>
+      DriverTripLifecycle.isScheduled(trip)
+      ? 'Start Trip'
+      : DriverTripLifecycle.activeAction(trip);
 
   Widget _buildCurrentActiveTripCard() {
     if (_isLoadingActiveTrip) {
@@ -406,7 +401,7 @@ class _DriverDashboardState extends State<DriverDashboard>
     final vehicleLabel = _vehicleLabel(vehicle);
     final route = _routeText(trip);
     final actionLabel = _activeActionLabel(trip);
-    final tripStarted = DriverTripLifecycle.hasActuallyStarted(trip);
+    final tripStarted = DriverTripLifecycle.isActive(trip);
     final canStart = DriverTripLifecycle.canStart(trip);
     final startDisabledReason = DriverTripLifecycle.startDisabledReason(trip);
 
@@ -467,28 +462,33 @@ class _DriverDashboardState extends State<DriverDashboard>
           Column(
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
-              ElevatedButton(
-                onPressed: tripStarted || canStart ? _showEndTripDialog : null,
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: _green,
-                  disabledBackgroundColor: Colors.grey.shade300,
-                  foregroundColor: Colors.white,
-                  disabledForegroundColor: Colors.grey.shade700,
-                  elevation: 0,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 18,
-                    vertical: 13,
+              if (actionLabel != null)
+                ElevatedButton(
+                  onPressed: tripStarted || canStart
+                      ? _showEndTripDialog
+                      : null,
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: _green,
+                    disabledBackgroundColor: Colors.grey.shade300,
+                    foregroundColor: Colors.white,
+                    disabledForegroundColor: Colors.grey.shade700,
+                    elevation: 0,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 18,
+                      vertical: 13,
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8),
+                    ),
                   ),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(8),
-                  ),
+                  child: Text(actionLabel),
                 ),
-                child: Text(actionLabel),
-              ),
-              if (!tripStarted && !canStart) ...[
+              if (actionLabel == null || (!tripStarted && !canStart)) ...[
                 const SizedBox(height: 8),
                 Text(
-                  startDisabledReason,
+                  actionLabel == null
+                      ? 'The next trip action is unavailable.'
+                      : startDisabledReason,
                   textAlign: TextAlign.right,
                   style: const TextStyle(color: _muted, fontSize: 12),
                 ),
@@ -565,9 +565,7 @@ class _DriverDashboardState extends State<DriverDashboard>
             tooltip: 'Notifications',
             onPressed: _showNotificationsDialog,
             icon: Badge(
-              label: Text(
-                _notificationCount > 9 ? '9+' : _notificationCount.toString(),
-              ),
+              label: Text(_notificationCount.toString()),
               backgroundColor: _green,
               isLabelVisible: _notificationCount > 0,
               child: const Icon(Icons.notifications_none_rounded, color: _ink),
@@ -600,9 +598,7 @@ class _DriverDashboardState extends State<DriverDashboard>
           tooltip: 'Notifications',
           onPressed: _showNotificationsDialog,
           icon: Badge(
-            label: Text(
-              _notificationCount > 9 ? '9+' : _notificationCount.toString(),
-            ),
+            label: Text(_notificationCount.toString()),
             backgroundColor: _green,
             isLabelVisible: _notificationCount > 0,
             child: const Icon(Icons.notifications_none_rounded, color: _ink),
@@ -793,6 +789,7 @@ class _DriverDashboardState extends State<DriverDashboard>
     final tripId = int.tryParse('${_activeTrip?['id'] ?? ''}');
     if (tripId == null) return;
     final actionLabel = _activeActionLabel(_activeTrip!);
+    if (actionLabel == null) return;
 
     final shouldEnd = await showDialog<bool>(
       context: context,
@@ -832,6 +829,12 @@ class _DriverDashboardState extends State<DriverDashboard>
     );
 
     if (shouldEnd != true || !mounted) return;
+    final currentTrip = _activeTrip;
+    if (currentTrip == null ||
+        int.tryParse('${currentTrip['id']}') != tripId ||
+        _activeActionLabel(currentTrip) != actionLabel) {
+      return;
+    }
 
     try {
       if (actionLabel == 'Start Trip') {
@@ -843,6 +846,7 @@ class _DriverDashboardState extends State<DriverDashboard>
       } else {
         await TripService.endTrip(tripId);
       }
+      unawaited(_refreshNotificationsAfterCurrent());
       await _loadActiveTrip();
       await _loadTripCounts();
       if (!mounted) return;
@@ -858,10 +862,16 @@ class _DriverDashboardState extends State<DriverDashboard>
       ).showSnackBar(SnackBar(content: Text(successMessage)));
     } catch (error) {
       if (!mounted) return;
+      unawaited(_loadActiveTrip());
       ScaffoldMessenger.of(
         context,
-      ).showSnackBar(SnackBar(content: Text('Unable to end trip: $error')));
+      ).showSnackBar(SnackBar(content: Text('Unable to update trip: $error')));
     }
+  }
+
+  Future<void> _refreshNotificationsAfterCurrent() async {
+    await _notificationRequest;
+    if (mounted) await _loadNotifications();
   }
 
   Widget _buildQuickActions({required bool narrow}) {

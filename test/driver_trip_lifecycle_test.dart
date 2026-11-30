@@ -106,4 +106,49 @@ void main() {
       'Start Trip is available 10 minutes before scheduled departure.',
     );
   });
+
+  test('completed trip timestamps never make the dashboard trip active', () {
+    final completedTrip = {
+      ...scheduledTrip,
+      'status': 'completed',
+      'effective_status': 'completed',
+      'movements': [
+        {
+          'movement_no': 1,
+          'status': 'completed',
+          'actual_departure_at': '2026-11-24T13:00:00Z',
+        },
+        {'movement_no': 2, 'status': 'completed'},
+      ],
+    };
+
+    expect(DriverTripLifecycle.hasActuallyStarted(completedTrip), isTrue);
+    expect(DriverTripLifecycle.isActive(completedTrip), isFalse);
+    expect(DriverTripLifecycle.isScheduled(completedTrip), isFalse);
+    expect(DriverTripLifecycle.activeAction(completedTrip), isNull);
+  });
+
+  test('start return action requires a scheduled return leg', () {
+    final waitingForReturn = {
+      'status': 'active',
+      'movements': [
+        {'movement_no': 1, 'status': 'completed'},
+        {'movement_no': 2, 'status': 'scheduled'},
+      ],
+    };
+    expect(DriverTripLifecycle.isActive(waitingForReturn), isTrue);
+    expect(
+      DriverTripLifecycle.activeAction(waitingForReturn),
+      'Start Return Trip',
+    );
+    expect(
+      DriverTripLifecycle.activeAction({
+        ...waitingForReturn,
+        'movements': [
+          {'movement_no': 1, 'status': 'completed'},
+        ],
+      }),
+      isNull,
+    );
+  });
 }

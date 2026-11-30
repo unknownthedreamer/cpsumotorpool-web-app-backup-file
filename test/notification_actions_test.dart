@@ -43,6 +43,7 @@ void main() {
       delete: (_) async {},
     );
     expect(find.text('NEW'), findsOneWidget);
+    expect(find.text('1 unread'), findsOneWidget);
     await tester.tap(find.byTooltip('Notification actions'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Mark as read'));
@@ -52,6 +53,8 @@ void main() {
     done.complete();
     await tester.pumpAndSettle();
     expect(find.text('NEW'), findsNothing);
+    expect(find.text('1 unread'), findsNothing);
+    expect(find.text('0 unread'), findsNothing);
     expect(find.text('Trip approved'), findsOneWidget);
   });
 

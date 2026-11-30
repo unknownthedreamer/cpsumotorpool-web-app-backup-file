@@ -54,7 +54,6 @@ class NotificationSoundService {
   static final instance = NotificationSoundService();
 
   static const _preferencePrefix = 'notification_sounds_v1';
-  static const _minimumAlertInterval = Duration(seconds: 3);
 
   final NotificationAudioPlayer _audioPlayer;
   final Future<SharedPreferences> Function() _preferencesProvider;
@@ -69,7 +68,6 @@ class NotificationSoundService {
   bool _hasInitialSnapshot = false;
   bool _audioUnlocked = false;
   bool _isPlaying = false;
-  DateTime? _lastPlaybackAt;
   String? _lastPlaybackError;
 
   String? get lastPlaybackError => _lastPlaybackError;
@@ -99,7 +97,6 @@ class NotificationSoundService {
       _seenNotificationKeys.clear();
       _hasInitialSnapshot = false;
       _audioUnlocked = false;
-      _lastPlaybackAt = null;
       _lastPlaybackError = null;
       _preferencesLoadingAccount = accountKey;
       final load = loadPreferences(accountScope);
@@ -168,11 +165,7 @@ class NotificationSoundService {
       _lastPlaybackError = 'A notification sound is already playing.';
       return false;
     }
-    return _play(
-      NotificationSound.scheduledDepartureReminder,
-      volume,
-      unlock: true,
-    );
+    return _play(NotificationSound.scheduledDepartureReminder, volume);
   }
 
   Future<void> _observeNotifications({
@@ -185,7 +178,9 @@ class NotificationSoundService {
     for (final notification in notifications) {
       final key = _notificationKey(notification);
       if (key == null) continue;
-      if (_seenNotificationKeys.add(key) && _hasInitialSnapshot) {
+      if (_seenNotificationKeys.add(key) &&
+          _hasInitialSnapshot &&
+          notification['is_read'] != true) {
         newNotifications.add(notification);
       }
     }
@@ -194,7 +189,6 @@ class NotificationSoundService {
       return;
     }
     if (!_activePreferences.enabled ||
-        _isPlaying ||
         (!kIsWeb &&
             WidgetsBinding.instance.lifecycleState !=
                 AppLifecycleState.resumed)) {
@@ -216,6 +210,12 @@ class NotificationSoundService {
         )
         .toList();
     if (candidates.isEmpty) return;
+    if (_isPlaying) {
+      for (final candidate in candidates) {
+        _seenNotificationKeys.remove(_notificationKey(candidate.notification));
+      }
+      return;
+    }
 
     candidates.sort((first, second) {
       final priority = _soundRank(
@@ -227,25 +227,20 @@ class NotificationSoundService {
       ).compareTo(_createdAt(first.notification));
     });
 
-    final lastPlayedAt = _lastPlaybackAt;
-    if (lastPlayedAt != null &&
-        DateTime.now().difference(lastPlayedAt) < _minimumAlertInterval) {
-      return;
+    for (var index = 0; index < candidates.length; index++) {
+      final candidate = candidates[index];
+      if (!await _play(candidate.sound!, _activePreferences.volume)) {
+        // Keep unread alerts eligible after the browser allows audio.
+        for (final pending in candidates.skip(index)) {
+          _seenNotificationKeys.remove(_notificationKey(pending.notification));
+        }
+        break;
+      }
     }
-    await _play(
-      candidates.first.sound!,
-      _activePreferences.volume,
-      unlock: false,
-    );
   }
 
-  Future<bool> _play(
-    NotificationSound sound,
-    double volume, {
-    required bool unlock,
-  }) async {
+  Future<bool> _play(NotificationSound sound, double volume) async {
     _isPlaying = true;
-    if (!unlock) _lastPlaybackAt = DateTime.now();
     _lastPlaybackError = null;
     try {
       await _audioPlayer.play(sound, volume.clamp(0.0, 1.0).toDouble());

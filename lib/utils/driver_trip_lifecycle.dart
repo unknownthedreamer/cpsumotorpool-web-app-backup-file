@@ -9,12 +9,42 @@ class DriverTripLifecycle {
         status == 'completed';
   }
 
+  static bool isActive(Map<dynamic, dynamic> trip) {
+    final stored = (trip['status'] ?? '').toString().trim().toLowerCase();
+    final effective = (trip['effective_status'] ?? '')
+        .toString()
+        .trim()
+        .toLowerCase();
+    return (stored.isEmpty ? effective : stored) == 'active' &&
+        effective != 'completed' &&
+        effective != 'denied' &&
+        _movementStatus(trip, 2) != 'completed';
+  }
+
+  static String? activeAction(Map<dynamic, dynamic> trip) {
+    if (!isActive(trip)) return null;
+    final outbound = _movementStatus(trip, 1);
+    final returning = _movementStatus(trip, 2);
+    if (returning == 'active') return 'End Return Trip';
+    if (outbound == 'active') return 'End Trip';
+    if (outbound == 'completed' && returning == 'scheduled') {
+      return 'Start Return Trip';
+    }
+    return null;
+  }
+
   static bool isScheduled(Map<dynamic, dynamic> trip) {
     final stored = (trip['status'] ?? '').toString().trim().toLowerCase();
     final effective = (trip['effective_status'] ?? stored)
         .toString()
         .trim()
         .toLowerCase();
+    if (stored == 'completed' ||
+        stored == 'denied' ||
+        effective == 'completed' ||
+        effective == 'denied') {
+      return false;
+    }
     return stored == 'approved' ||
         stored == 'scheduled' ||
         (stored != 'active' && effective == 'scheduled');
@@ -108,11 +138,23 @@ class DriverTripLifecycle {
     return '';
   }
 
-  static Map<dynamic, dynamic>? _outboundMovement(Map<dynamic, dynamic> trip) {
+  static String _movementStatus(Map<dynamic, dynamic> trip, int number) =>
+      (_movement(trip, number)?['status'] ?? '')
+          .toString()
+          .trim()
+          .toLowerCase();
+
+  static Map<dynamic, dynamic>? _outboundMovement(Map<dynamic, dynamic> trip) =>
+      _movement(trip, 1);
+
+  static Map<dynamic, dynamic>? _movement(
+    Map<dynamic, dynamic> trip,
+    int number,
+  ) {
     final movements = trip['movements'];
     if (movements is! List) return null;
     for (final movement in movements.whereType<Map>()) {
-      if ('${movement['movement_no']}' == '1') return movement;
+      if ('${movement['movement_no']}' == '$number') return movement;
     }
     return null;
   }

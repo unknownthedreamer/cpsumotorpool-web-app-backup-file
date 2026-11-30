@@ -24,6 +24,7 @@ class NotificationDialog extends StatefulWidget {
 
 class _NotificationDialogState extends State<NotificationDialog> {
   final Set<int> _deleted = {};
+  final Set<int> _read = {};
   List<Map<String, dynamic>>? _loaded;
   String? _error;
   bool _loading = false;
@@ -69,6 +70,11 @@ class _NotificationDialogState extends State<NotificationDialog> {
   List<Map<String, dynamic>> get notifications =>
       (_loaded ?? widget.notifications)
           .where((item) => !_deleted.contains(int.tryParse('${item['id']}')))
+          .map(
+            (item) => _read.contains(int.tryParse('${item['id']}'))
+                ? {...item, 'is_read': true}
+                : item,
+          )
           .toList();
 
   @override
@@ -77,6 +83,8 @@ class _NotificationDialogState extends State<NotificationDialog> {
     final width = math.min(920.0, screenSize.width * 0.92);
     final horizontalInset = (screenSize.width - width) / 2;
     final verticalInset = screenSize.height * 0.08;
+    final items = notifications;
+    final unread = items.where((item) => item['is_read'] != true).length;
 
     return Dialog(
       insetPadding: EdgeInsets.symmetric(
@@ -105,6 +113,7 @@ class _NotificationDialogState extends State<NotificationDialog> {
                       ),
                     ),
                   ),
+                  if (unread > 0) Text('$unread unread'),
                   IconButton(
                     tooltip: 'Close notifications',
                     onPressed: () => Navigator.of(context).pop(),
@@ -127,9 +136,9 @@ class _NotificationDialogState extends State<NotificationDialog> {
                 ),
               ),
             Expanded(
-              child: notifications.isEmpty && _error != null
+              child: items.isEmpty && _error != null
                   ? const SizedBox.shrink()
-                  : notifications.isEmpty
+                  : items.isEmpty
                   ? const _EmptyNotifications()
                   : Scrollbar(
                       thumbVisibility: screenSize.width >= 700,
@@ -139,12 +148,15 @@ class _NotificationDialogState extends State<NotificationDialog> {
                           horizontal: 20,
                           vertical: 12,
                         ),
-                        itemCount: notifications.length,
+                        itemCount: items.length,
                         separatorBuilder: (_, _) => const Divider(height: 1),
                         itemBuilder: (context, index) => NotificationItem(
-                          key: ValueKey(notifications[index]['id']),
-                          notification: notifications[index],
-                          onAcknowledge: widget.onAcknowledge,
+                          key: ValueKey(items[index]['id']),
+                          notification: items[index],
+                          onAcknowledge: (id) async {
+                            await widget.onAcknowledge(id);
+                            if (mounted) setState(() => _read.add(id));
+                          },
                           onDelete: widget.onDelete == null
                               ? null
                               : (id) async {

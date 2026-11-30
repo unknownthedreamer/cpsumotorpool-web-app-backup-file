@@ -58,6 +58,7 @@ flutter:
 
   assets:
     - assets/images/
+    - assets/audio/mixkit-elevator-tone-2863.wav
 
   # An image asset can refer to one or more resolution-specific "variants", see
   # https://flutter.dev/to/resolution-aware-images

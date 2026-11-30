@@ -29,6 +29,7 @@ class AdminNotificationsController {
   final ValueNotifier<List<Map<String, dynamic>>> notifications =
       ValueNotifier<List<Map<String, dynamic>>>(const []);
   Future<void>? _refreshRequest;
+  int _inboxRevision = 0;
   final _updates = NotificationUpdates();
 
   Future<void> refresh() => _refreshRequest ??= _refresh().whenComplete(() {
@@ -37,6 +38,7 @@ class AdminNotificationsController {
 
   Future<void> _refresh() async {
     try {
+      final revision = _inboxRevision;
       final token = await AuthService.getToken();
       if (token == null || token.isEmpty) {
         unreadCount.value = 0;
@@ -44,7 +46,8 @@ class AdminNotificationsController {
         return;
       }
       final listResult = await NotificationService.getNotifications();
-      if (await AuthService.getToken() != token) return;
+      if (await AuthService.getToken() != token || revision != _inboxRevision)
+        return;
 
       final items = listResult
           .map<Map<String, dynamic>>(
@@ -60,6 +63,7 @@ class AdminNotificationsController {
           )
           .toList();
 
+      _publish(items);
       try {
         final accountScope = await AuthService.getNotificationAccountScope();
         if (accountScope != null) {
@@ -73,21 +77,32 @@ class AdminNotificationsController {
       } catch (error) {
         debugPrint('Admin notification sound processing failed: $error');
       }
-
-      if (await AuthService.getToken() != token) return;
-      unreadCount.value = items.where((n) => n['is_read'] != true).length;
-      notifications.value = items;
     } catch (error) {
       debugPrint('Notification refresh failed: $error');
     }
   }
 
-  Future<void> markAsReadAndRefresh(int id) async {
-    try {
+  void _publish(List<Map<String, dynamic>> items) {
+    unreadCount.value = items.where((n) => n['is_read'] != true).length;
+    notifications.value = items;
+  }
+
+  Future<void> _updateNotification(int id, {bool delete = false}) async {
+    if (delete) {
+      await NotificationService.deleteNotification(id);
+    } else {
       await NotificationService.markAsRead(id);
-    } finally {
-      await refresh();
     }
+    _inboxRevision++;
+    _publish([
+      for (final item in notifications.value)
+        if (int.tryParse('${item['id']}') != id)
+          item
+        else if (!delete)
+          {...item, 'is_read': true},
+    ]);
+    await _refreshRequest;
+    await refresh();
   }
 
   void showNotificationsDialog(BuildContext context) {
@@ -98,11 +113,8 @@ class AdminNotificationsController {
         return NotificationDialog(
           notifications: items,
           loadNotifications: NotificationService.getNotifications,
-          onAcknowledge: markAsReadAndRefresh,
-          onDelete: (id) async {
-            await NotificationService.deleteNotification(id);
-            await refresh();
-          },
+          onAcknowledge: _updateNotification,
+          onDelete: (id) => _updateNotification(id, delete: true),
         );
       },
     );
@@ -1135,10 +1147,10 @@ class AdminNotificationBell extends StatelessWidget {
                   padding: const EdgeInsets.symmetric(horizontal: 4),
                   decoration: const BoxDecoration(
                     color: Colors.red,
-                    shape: BoxShape.circle,
+                    borderRadius: BorderRadius.all(Radius.circular(10)),
                   ),
                   child: Text(
-                    bellCount > 9 ? '9+' : bellCount.toString(),
+                    bellCount.toString(),
                     textAlign: TextAlign.center,
                     style: AppTypography.labelCaps(
                       color: Colors.white,
