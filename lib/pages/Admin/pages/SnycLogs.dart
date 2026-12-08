@@ -1,27 +1,36 @@
 // ignore_for_file: file_names
 import 'dart:async';
+
 import 'package:flutter/material.dart';
-import 'package:cpsumotorpooladmin/services/gps_sync_service.dart';
-import 'package:cpsumotorpooladmin/services/gps_service.dart';
-import 'package:cpsumotorpooladmin/widgets/admin_layout.dart';
-import 'package:cpsumotorpooladmin/widgets/app_shell.dart';
+
+import '../../../services/gps_service.dart';
+import '../../../services/hybrid_tracking_service.dart';
+import '../../../widgets/app_shell.dart';
+import '../../../widgets/hybrid_sync_details.dart';
 
 class SyncLogs extends StatefulWidget {
-  const SyncLogs({super.key, this.loadLogs = GpsSyncService.getLogs});
-  final Future<Map<String, dynamic>> Function(int page) loadLogs;
+  const SyncLogs({super.key, this.loadLogs});
+  final Future<ApiRow> Function(int page)? loadLogs;
+
   @override
   State<SyncLogs> createState() => _SyncLogsState();
 }
 
 class _SyncLogsState extends State<SyncLogs> with WidgetsBindingObserver {
+  final _search = TextEditingController();
   Timer? _timer;
+  Timer? _debounce;
   bool _visible = true;
   bool _loading = true;
-  bool _fetching = false;
+  bool _inFlight = false;
+  bool _reload = false;
+  String? _error;
+  String? _method;
+  String? _status;
   int _page = 1;
   int _lastPage = 1;
-  String? _error;
-  List<Map<String, dynamic>> _records = [];
+  int _version = 0;
+  List<ApiRow> _rows = [];
 
   @override
   void initState() {
@@ -38,54 +47,96 @@ class _SyncLogsState extends State<SyncLogs> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _visible = state == AppLifecycleState.resumed;
-  }
-
-  Future<void> _load([int? page]) async {
-    if (_fetching || !mounted) return;
-    setState(() => _fetching = true);
-    final requestedPage = page ?? _page;
-    try {
-      final result = await widget.loadLogs(requestedPage);
-      final records = (result['data'] as List)
-          .whereType<Map>()
-          .map((item) => Map<String, dynamic>.from(item))
-          .toList();
-      if (!mounted) return;
-      setState(() {
-        _records = records;
-        _page = requestedPage;
-        _lastPage = (result['last_page'] as num?)?.toInt() ?? 1;
-        _error = null;
-      });
-    } catch (error) {
-      if (!mounted) return;
-      setState(() {
-        _error = error.toString().replaceFirst('Exception: ', '');
-        if (error is GpsAccessException) _records = [];
-      });
-    } finally {
-      if (mounted) {
-        setState(() {
-          _fetching = false;
-          _loading = false;
-        });
-      }
+    if (_visible && mounted && ModalRoute.of(context)?.isCurrent != false) {
+      _load();
     }
-  }
-
-  String _time(dynamic value) {
-    final parsed = DateTime.tryParse('$value');
-    if (parsed == null) return 'Unavailable';
-    final pht = parsed.toUtc().add(const Duration(hours: 8));
-    return '${pht.toIso8601String().substring(0, 19).replaceFirst('T', ' ')} PHT';
   }
 
   @override
   void dispose() {
-    _timer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
+    _timer?.cancel();
+    _debounce?.cancel();
+    _search.dispose();
     super.dispose();
   }
+
+  void _change({int page = 1}) {
+    _version++;
+    setState(() {
+      _page = page;
+      _loading = true;
+      _rows = [];
+      _error = null;
+    });
+    _load();
+  }
+
+  Future<void> _load() async {
+    if (!mounted) return;
+    if (_inFlight) {
+      _reload = _reload || _loading;
+      return;
+    }
+    _inFlight = true;
+    final version = _version;
+    try {
+      final result =
+          await (widget.loadLogs?.call(_page) ??
+              HybridTrackingService.sessions(
+                page: _page,
+                search: _search.text.trim(),
+                method: _method,
+                status: _status,
+              ));
+      if (!mounted || version != _version) return;
+      setState(() {
+        _rows = apiRows(result['data']);
+        _lastPage = int.tryParse('${result['last_page']}') ?? 1;
+        _error = null;
+      });
+    } catch (error) {
+      if (!mounted || version != _version) return;
+      setState(() {
+        if (error is GpsAccessException) _rows = [];
+        _error = error.toString();
+      });
+    } finally {
+      _inFlight = false;
+      if (mounted && version == _version) setState(() => _loading = false);
+      if (_reload) {
+        _reload = false;
+        _load();
+      }
+    }
+  }
+
+  Widget _filter(
+    String label,
+    String? value,
+    Map<String, String> options,
+    ValueChanged<String?> change,
+  ) => SizedBox(
+    width: 180,
+    child: DropdownButtonFormField<String>(
+      isExpanded: true,
+      initialValue: value ?? '',
+      decoration: InputDecoration(labelText: label),
+      items: [
+        DropdownMenuItem(value: '', child: Text('All $label')),
+        for (final item in options.entries)
+          if (item.key.isNotEmpty)
+            DropdownMenuItem(
+              value: item.key,
+              child: Text(item.value, overflow: TextOverflow.ellipsis),
+            ),
+      ],
+      onChanged: (value) {
+        change(value == '' ? null : value);
+        _change();
+      },
+    ),
+  );
 
   @override
   Widget build(BuildContext context) => AppShell(
@@ -96,78 +147,105 @@ class _SyncLogsState extends State<SyncLogs> with WidgetsBindingObserver {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            AdminToolbar(
-              title: const Text('GPS records received by the server'),
-              actions: OutlinedButton.icon(
-                onPressed: _fetching ? null : () => _load(),
-                icon: const Icon(Icons.refresh),
-                label: const Text('Refresh'),
-              ),
+            Wrap(
+              spacing: 12,
+              runSpacing: 12,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                SizedBox(
+                  width: 270,
+                  child: TextField(
+                    controller: _search,
+                    maxLength: 100,
+                    decoration: const InputDecoration(
+                      labelText: 'Search vehicle, plate or driver',
+                      counterText: '',
+                    ),
+                    onChanged: (_) {
+                      _debounce?.cancel();
+                      _debounce = Timer(
+                        const Duration(milliseconds: 350),
+                        _change,
+                      );
+                    },
+                  ),
+                ),
+                _filter(
+                  'methods',
+                  _method,
+                  syncMethods,
+                  (value) => _method = value,
+                ),
+                _filter(
+                  'statuses',
+                  _status,
+                  syncStatuses,
+                  (value) => _status = value,
+                ),
+                IconButton(
+                  tooltip: 'Refresh sync logs',
+                  onPressed: _load,
+                  icon: const Icon(Icons.refresh),
+                ),
+              ],
             ),
             const SizedBox(height: 12),
-            if (_error != null)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 12),
-                child: Text(_error!, style: const TextStyle(color: Colors.red)),
-              ),
-            if (_loading)
-              const Center(child: CircularProgressIndicator())
-            else if (_records.isEmpty && _error == null)
-              const Text('No GPS records received yet.')
-            else if (_records.isNotEmpty)
-              GlassCard(
-                child: AdminTableScroll(
-                  child: DataTable(
-                    columns: const [
-                      DataColumn(label: Text('Device')),
-                      DataColumn(label: Text('Received (PHT)')),
-                      DataColumn(label: Text('Coordinates')),
-                      DataColumn(label: Text('Satellites')),
-                    ],
-                    rows: _records.map((record) {
-                      final device = record['device'];
-                      return DataRow(
+            if (_loading) const LinearProgressIndicator(),
+            if (_error != null) Text(_error!),
+            if (!_loading && _error == null && _rows.isEmpty)
+              const Text('No synchronization sessions found.'),
+            if (_rows.isNotEmpty)
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: DataTable(
+                  dataRowMinHeight: 56,
+                  dataRowMaxHeight: 100,
+                  columns: const [
+                    DataColumn(label: Text('Vehicle / Driver')),
+                    DataColumn(label: Text('Method')),
+                    DataColumn(label: Text('Records')),
+                    DataColumn(label: Text('Status')),
+                    DataColumn(label: Text('Action')),
+                  ],
+                  rows: [
+                    for (final row in _rows)
+                      DataRow(
                         cells: [
                           DataCell(
                             Text(
-                              device is Map
-                                  ? '${device['device_id'] ?? 'Unavailable'}'
-                                  : 'Unregistered device',
+                              '${syncValue(row['vehicle_name'], 'Unknown vehicle')} / ${syncValue(row['plate_no'])}\n${syncDrivers(row)}',
                             ),
                           ),
-                          DataCell(Text(_time(record['recorded_at']))),
+                          DataCell(Text(syncMethod(row['method']))),
                           DataCell(
                             Text(
-                              '${record['latitude']}, ${record['longitude']}',
+                              '${syncValue(row['acknowledged'])}/${syncValue(row['total'])}',
                             ),
                           ),
+                          DataCell(Text(syncStatus(row['status']))),
                           DataCell(
-                            Text('${record['satellites'] ?? 'Unknown'}'),
+                            TextButton(
+                              onPressed: row['id'] == null
+                                  ? null
+                                  : () => showDialog<void>(
+                                      context: context,
+                                      builder: (_) => HybridSyncDetails(
+                                        session: '${row['id']}',
+                                      ),
+                                    ),
+                              child: const Text('View Details'),
+                            ),
                           ),
                         ],
-                      );
-                    }).toList(),
-                  ),
+                      ),
+                  ],
                 ),
               ),
-            if (_lastPage > 1)
-              Wrap(
-                children: [
-                  TextButton(
-                    onPressed: _fetching || _page <= 1
-                        ? null
-                        : () => _load(_page - 1),
-                    child: const Text('Previous'),
-                  ),
-                  Text('Page $_page of $_lastPage'),
-                  TextButton(
-                    onPressed: _fetching || _page >= _lastPage
-                        ? null
-                        : () => _load(_page + 1),
-                    child: const Text('Next'),
-                  ),
-                ],
-              ),
+            SyncPagination(
+              page: _page,
+              lastPage: _lastPage,
+              onChange: _loading ? null : (page) => _change(page: page),
+            ),
           ],
         ),
       ),

@@ -8,6 +8,9 @@ import '../models/tracker_availability.dart';
 import '../services/gps_service.dart';
 import 'app_shell.dart';
 import 'heartbeat_indicator.dart';
+import 'active_trip_eta.dart';
+import 'recorded_trip_route.dart';
+import '../services/hybrid_tracking_service.dart';
 
 // === Vehicle with its latest GPS location ===
 
@@ -46,6 +49,56 @@ class _ActiveVehiclesMapState extends State<ActiveVehiclesMap>
   Timer? _refreshTimer;
 
   List<VehicleTrackingData> _trackedVehicles = [];
+  List<TrackedVehicle> _registeredVehicles = [];
+  String? _selectedRoute;
+  List<ApiRow> _routeLegs = [];
+  DateTime? _routeAttempt;
+  bool _routeLoading = false;
+  bool _routeFailed = false;
+
+  void _selectRoute(String? id) {
+    setState(() {
+      _selectedRoute = id;
+      _routeLegs = [];
+      _routeAttempt = null;
+      _routeFailed = false;
+    });
+    _refreshRoute();
+  }
+
+  Future<void> _refreshRoute() async {
+    final id = _selectedRoute;
+    if (id == null ||
+        _routeLoading ||
+        (_routeAttempt != null &&
+            DateTime.now().difference(_routeAttempt!) <
+                const Duration(seconds: 15))) {
+      return;
+    }
+    _routeLoading = true;
+    _routeAttempt = DateTime.now();
+    try {
+      final result = await HybridTrackingService.get(id);
+      if (mounted && _selectedRoute == id) {
+        setState(() {
+          _routeLegs = apiRows(result['legs']);
+          _routeFailed = false;
+        });
+      }
+    } catch (error) {
+      if (mounted && _selectedRoute == id) {
+        setState(() {
+          _routeFailed = true;
+          if (error is GpsAccessException) _routeLegs = [];
+        });
+      }
+    } finally {
+      _routeLoading = false;
+      if (mounted && _selectedRoute != id && _selectedRoute != null) {
+        _refreshRoute();
+      }
+    }
+  }
 
   bool _isLoading = true;
   bool _isFetching = false;
@@ -54,8 +107,6 @@ class _ActiveVehiclesMapState extends State<ActiveVehiclesMap>
 
   String? _errorMessage;
   DateTime? _lastSuccessfulRefresh;
-
-  int _registeredVehicleCount = 0;
 
   @override
   void initState() {
@@ -101,9 +152,21 @@ class _ActiveVehiclesMapState extends State<ActiveVehiclesMap>
 
         try {
           final location = await widget.loadLocation(vehicle.vehicleId);
-          if (location != null) {
+          final position =
+              location ??
+              (vehicle.availabilityStatus == TrackerAvailability.unreachable
+                  ? _trackedVehicles
+                        .where(
+                          (previous) =>
+                              previous.vehicle.vehicleId == vehicle.vehicleId &&
+                              previous.vehicle.deviceId == vehicle.deviceId,
+                        )
+                        .firstOrNull
+                        ?.location
+                  : null);
+          if (position != null) {
             updatedVehicles.add(
-              VehicleTrackingData(vehicle: vehicle, location: location),
+              VehicleTrackingData(vehicle: vehicle, location: position),
             );
           }
         } on GpsAccessException {
@@ -131,13 +194,17 @@ class _ActiveVehiclesMapState extends State<ActiveVehiclesMap>
 
       setState(() {
         _trackedVehicles = updatedVehicles;
-        _registeredVehicleCount = vehicles.length;
+        _registeredVehicles = vehicles;
         _isLoading = false;
         _errorMessage = failures.isEmpty ? null : failures.join('\n');
         if (failures.isEmpty) _lastSuccessfulRefresh = DateTime.now();
       });
 
       _centerOnFirstVehicle();
+      if (_selectedRoute != null &&
+          updatedVehicles.any((item) => _routePath(item) == _selectedRoute)) {
+        _refreshRoute();
+      }
     } catch (error) {
       if (!mounted) return;
 
@@ -146,7 +213,10 @@ class _ActiveVehiclesMapState extends State<ActiveVehiclesMap>
         _errorMessage = error.toString().replaceFirst('Exception: ', '');
         if (error is GpsAccessException) {
           _trackedVehicles = [];
-          _registeredVehicleCount = 0;
+          _selectedRoute = null;
+          _routeLegs = [];
+          _routeFailed = false;
+          _registeredVehicles = [];
           _lastSuccessfulRefresh = null;
           _hasCentered = false;
         }
@@ -182,6 +252,29 @@ class _ActiveVehiclesMapState extends State<ActiveVehiclesMap>
     _controller.move(camera.center, next);
   }
 
+  String? _routePath(VehicleTrackingData item) {
+    final location = item.location;
+    if (location.hasMovementEpisode) {
+      return 'gps/vehicles/${item.vehicle.vehicleId}/movement/${location.movementEpisodeId}/route';
+    }
+    final trip = location.trip;
+    return location.movementStatus == VehicleMovementStatus.active &&
+            trip != null
+        ? 'trips/${trip.id}/recorded-route'
+        : null;
+  }
+
+  String _movementLabel(VehicleTrackingData item) {
+    final movement = item.location.movementStatus;
+    if (item.location.hasMovementEpisode &&
+        (!item.location.movementFresh ||
+            item.vehicle.availabilityStatus ==
+                TrackerAvailability.unreachable)) {
+      return 'Last known movement: ${movement.label}';
+    }
+    return movement.label;
+  }
+
   // === Format GPS recording time ===
 
   String _tripStatus(GpsLocation location) {
@@ -206,6 +299,61 @@ class _ActiveVehiclesMapState extends State<ActiveVehiclesMap>
         '${twoDigits(local.second)} PHT';
   }
 
+  String _trackingStatus(TrackedVehicle vehicle, GpsLocation? location) {
+    final heartbeat = vehicle.lastHeartbeatReceivedAt;
+    final heartbeatTime = heartbeat == null
+        ? 'No heartbeat recorded'
+        : _formatRecordedAt(heartbeat);
+    final gpsTime = location == null
+        ? 'No GPS recorded'
+        : _formatRecordedAt(location.recordedAt);
+    return 'Last heartbeat: $heartbeatTime · ${vehicle.availabilityStatus.label}\n'
+        'Last GPS update: $gpsTime'
+        '${location != null && !location.isRecent ? ' · Last known location' : ''}';
+  }
+
+  void _showTrackerStatus() {
+    final locations = {
+      for (final item in _trackedVehicles)
+        item.vehicle.vehicleId: item.location,
+    };
+    showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Tracker status'),
+        scrollable: true,
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            for (final vehicle in _registeredVehicles)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '${vehicle.name} · ${vehicle.plate}',
+                      style: const TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                    Text(
+                      _trackingStatus(vehicle, locations[vehicle.vehicleId]),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Close'),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
@@ -219,33 +367,35 @@ class _ActiveVehiclesMapState extends State<ActiveVehiclesMap>
     final recentCount = _trackedVehicles
         .where((vehicle) => vehicle.location.isRecent)
         .length;
-    final onlineCount = _trackedVehicles
+    final onlineCount = _registeredVehicles
         .where(
-          (vehicle) =>
-              vehicle.vehicle.availabilityStatus == TrackerAvailability.online,
+          (vehicle) => vehicle.availabilityStatus == TrackerAvailability.online,
         )
         .length;
-    final unstableCount = _trackedVehicles
+    final unstableCount = _registeredVehicles
         .where(
           (vehicle) =>
-              vehicle.vehicle.availabilityStatus ==
-              TrackerAvailability.unstable,
+              vehicle.availabilityStatus == TrackerAvailability.unstable,
         )
         .length;
-    final unreachableCount = _trackedVehicles
+    final unreachableCount = _registeredVehicles
         .where(
           (vehicle) =>
-              vehicle.vehicle.availabilityStatus ==
-              TrackerAvailability.unreachable,
+              vehicle.availabilityStatus == TrackerAvailability.unreachable,
         )
         .length;
     DateTime? latestGps;
+    VehicleTrackingData? selected;
     for (final item in _trackedVehicles) {
       if (latestGps == null || item.location.recordedAt.isAfter(latestGps)) {
         latestGps = item.location.recordedAt;
       }
+      if (_selectedRoute != null && _routePath(item) == _selectedRoute) {
+        selected = item;
+      }
     }
 
+    final route = RouteGeometry(selected == null ? [] : _routeLegs);
     return Stack(
       children: [
         FlutterMap(
@@ -276,6 +426,9 @@ class _ActiveVehiclesMapState extends State<ActiveVehiclesMap>
               userAgentPackageName: 'com.example.cpsumotorpooladmin',
             ),
 
+            if (route.lines.isNotEmpty) PolylineLayer(polylines: route.lines),
+            if (_routeLegs.isNotEmpty && selected != null)
+              MarkerLayer(markers: route.markers(context)),
             // === Actual GPS vehicle markers ===
             MarkerLayer(
               markers: [
@@ -287,7 +440,10 @@ class _ActiveVehiclesMapState extends State<ActiveVehiclesMap>
                     height: 44,
                     alignment: Alignment.center,
                     child: Tooltip(
-                      triggerMode: TooltipTriggerMode.tap,
+                      triggerMode:
+                          widget.interactive && _routePath(item) != null
+                          ? TooltipTriggerMode.manual
+                          : TooltipTriggerMode.tap,
                       message:
                           '${item.vehicle.name}\n'
                           'Plate: ${item.vehicle.plate}\n'
@@ -295,16 +451,20 @@ class _ActiveVehiclesMapState extends State<ActiveVehiclesMap>
                           'Latitude: ${item.location.latitude.toStringAsFixed(6)}\n'
                           'Longitude: ${item.location.longitude.toStringAsFixed(6)}\n'
                           'Satellites: ${item.location.satellites ?? 'Unknown'}\n'
-                          'Last received: ${_formatRecordedAt(item.location.recordedAt)}\n'
-                          'Heartbeat availability: ${item.vehicle.availabilityStatus.label}\n'
+                          '${_trackingStatus(item.vehicle, item.location)}\n'
                           'GPS freshness: ${item.location.isRecent ? 'Recent GPS' : 'Outdated GPS'}\n'
-                          '${_tripStatus(item.location)}',
-                      child: TrackerVehicleMarker(
-                        key: ValueKey(
-                          'vehicle-marker-pin-${item.vehicle.deviceId}',
+                          '${_movementLabel(item)}\n${_tripStatus(item.location)}',
+                      child: GestureDetector(
+                        onTap: widget.interactive && _routePath(item) != null
+                            ? () => _selectRoute(_routePath(item))
+                            : null,
+                        child: TrackerVehicleMarker(
+                          key: ValueKey(
+                            'vehicle-marker-pin-${item.vehicle.deviceId}',
+                          ),
+                          movementStatus: item.location.movementStatus,
+                          availabilityStatus: item.vehicle.availabilityStatus,
                         ),
-                        isRecent: item.location.isRecent,
-                        availabilityStatus: item.vehicle.availabilityStatus,
                       ),
                     ),
                   ),
@@ -313,6 +473,17 @@ class _ActiveVehiclesMapState extends State<ActiveVehiclesMap>
           ],
         ),
 
+        if (selected != null && _routeFailed)
+          const Positioned(
+            top: 8,
+            left: 8,
+            child: Card(
+              child: Padding(
+                padding: EdgeInsets.all(8),
+                child: Text('Recorded route refresh unavailable'),
+              ),
+            ),
+          ),
         // === Existing zoom buttons ===
         Positioned(
           top: 12,
@@ -410,7 +581,7 @@ class _ActiveVehiclesMapState extends State<ActiveVehiclesMap>
                               : _errorMessage != null
                               ? 'GPS refresh failed'
                               : '$recentCount recent GPS / '
-                                    '$_registeredVehicleCount registered',
+                                    '${_registeredVehicles.length} registered',
                           style: const TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.w600,
@@ -450,6 +621,12 @@ class _ActiveVehiclesMapState extends State<ActiveVehiclesMap>
                               fontSize: 11,
                               color: AppColors.mutedDark,
                             ),
+                          ),
+                        if (widget.interactive &&
+                            _registeredVehicles.isNotEmpty)
+                          TextButton(
+                            onPressed: _showTrackerStatus,
+                            child: const Text('Tracker status'),
                           ),
                       ],
                     ),
@@ -506,6 +683,57 @@ class _ActiveVehiclesMapState extends State<ActiveVehiclesMap>
             ),
           ),
 
+        if (selected != null &&
+            selected.location.movementStatus == VehicleMovementStatus.active &&
+            selected.location.trip != null &&
+            _errorMessage == null)
+          Positioned(
+            bottom: 18,
+            left: 12,
+            right: 12,
+            child: Align(
+              alignment: Alignment.bottomLeft,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 400),
+                child: ActiveTripEta(
+                  key: ValueKey((
+                    selected.location.trip!.id,
+                    selected.location.trip!.activeMovementNo,
+                  )),
+                  vehicleName: selected.vehicle.name,
+                  location: selected.location,
+                  trackingStatus: _trackingStatus(
+                    selected.vehicle,
+                    selected.location,
+                  ),
+                  onClose: () => _selectRoute(null),
+                ),
+              ),
+            ),
+          ),
+
+        if (selected != null && selected.location.hasMovementEpisode)
+          Positioned(
+            bottom: 18,
+            left: 12,
+            child: Card(
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(left: 12),
+                    child: Text(_movementLabel(selected)),
+                  ),
+                  IconButton(
+                    tooltip: 'Close movement route',
+                    onPressed: () => _selectRoute(null),
+                    icon: const Icon(Icons.close),
+                  ),
+                ],
+              ),
+            ),
+          ),
+
         // === OpenStreetMap attribution ===
         Positioned(
           bottom: 0,
@@ -547,11 +775,11 @@ Widget _heartbeatCount(TrackerAvailability status, int count) {
 class TrackerVehicleMarker extends StatefulWidget {
   const TrackerVehicleMarker({
     super.key,
-    required this.isRecent,
+    this.movementStatus = VehicleMovementStatus.idle,
     required this.availabilityStatus,
   });
 
-  final bool isRecent;
+  final VehicleMovementStatus movementStatus;
   final TrackerAvailability availabilityStatus;
 
   @override
@@ -635,7 +863,7 @@ class _TrackerVehicleMarkerState extends State<TrackerVehicleMarker>
   Color get _availabilityColor => switch (widget.availabilityStatus) {
     TrackerAvailability.online => Colors.green.shade800,
     TrackerAvailability.unstable => Colors.amber.shade900,
-    TrackerAvailability.unreachable => Colors.grey.shade800,
+    TrackerAvailability.unreachable => Colors.red.shade800,
   };
 
   @override
@@ -654,7 +882,17 @@ class _TrackerVehicleMarkerState extends State<TrackerVehicleMarker>
                 width: 44,
                 height: 44,
                 decoration: BoxDecoration(
-                  color: widget.isRecent ? AppColors.primary : Colors.grey,
+                  color: switch (widget.movementStatus) {
+                    VehicleMovementStatus.idle => const Color(0xFF9CA3AF),
+                    VehicleMovementStatus.scheduled ||
+                    VehicleMovementStatus.approvedPreTrip => const Color(
+                      0xFF3B82F6,
+                    ),
+                    VehicleMovementStatus.active => const Color(0xFF16A34A),
+                    VehicleMovementStatus.unauthorized => const Color(
+                      0xFFF97316,
+                    ),
+                  },
                   shape: BoxShape.circle,
                   border: Border.all(color: Colors.white, width: 2),
                   boxShadow: const [

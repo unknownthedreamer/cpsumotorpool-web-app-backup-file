@@ -246,7 +246,13 @@ class _AdminCreateTripTicketContentState
       final nextTrips = rawTrips
           .whereType<Map>()
           .where((trip) {
-            return _text(trip['source']).trim().toLowerCase() == 'admin';
+            final status = _text(trip['status']).trim().toLowerCase();
+            final effective = _text(
+              trip['effective_status'],
+            ).trim().toLowerCase();
+            return _text(trip['source']).trim().toLowerCase() == 'admin' &&
+                status != 'completed' &&
+                effective != 'completed';
           })
           .map((trip) {
             return _CreatedTripRecord.fromJson(Map<String, dynamic>.from(trip));
@@ -438,6 +444,7 @@ class _AdminCreateTripTicketContentState
               _detailRow('Purpose', trip.purpose),
               _detailRow('Scheduled Departure', trip.scheduledDeparture),
               _detailRow('Status', trip.status),
+              _detailRow('Created by', 'Admin'),
               const SizedBox(height: 8),
               Text(
                 'Passengers (${trip.passengers.length})',
@@ -845,9 +852,13 @@ class _CreateTripDialogState extends State<_CreateTripDialog> {
   int? _selectedVehicleId;
   bool _isSubmitting = false;
   bool _isRefreshingAvailability = false;
+  bool _availabilityFailed = false;
+  int _availabilityRevision = 0;
 
   bool get _canSubmit =>
-      _selectedDriverId != null && _selectedVehicleId != null;
+      !_isRefreshingAvailability &&
+      _selectedDriverId != null &&
+      _selectedVehicleId != null;
 
   @override
   void initState() {
@@ -920,14 +931,16 @@ class _CreateTripDialogState extends State<_CreateTripDialog> {
               DropdownButtonFormField<int>(
                 initialValue: _selectedDriverId,
                 isExpanded: true,
-                hint: _availableDrivers.isEmpty
-                    ? const Text('No available drivers')
-                    : const Text('Select available driver'),
+                hint: _availabilityFailed
+                    ? const Text('Could not verify eligible drivers')
+                    : _availableDrivers.isEmpty
+                    ? const Text('No eligible Motorpool drivers')
+                    : const Text('Select a Motorpool driver'),
                 decoration: _inputDecoration(
                   'Driver',
                   _isRefreshingAvailability
                       ? 'Checking available drivers...'
-                      : 'Select available driver',
+                      : 'Select a Motorpool driver',
                   Icons.person_outline,
                 ),
                 items: _availableDrivers.map((driver) {
@@ -936,7 +949,8 @@ class _CreateTripDialogState extends State<_CreateTripDialog> {
                     child: Text(driver.name),
                   );
                 }).toList(),
-                onChanged: _availableDrivers.isEmpty
+                onChanged:
+                    _isRefreshingAvailability || _availableDrivers.isEmpty
                     ? null
                     : (value) => setState(() => _selectedDriverId = value),
               ),
@@ -953,14 +967,16 @@ class _CreateTripDialogState extends State<_CreateTripDialog> {
               DropdownButtonFormField<int>(
                 initialValue: _selectedVehicleId,
                 isExpanded: true,
-                hint: _availableVehicles.isEmpty
-                    ? const Text('No available vehicles')
-                    : const Text('Select available vehicle'),
+                hint: _availabilityFailed
+                    ? const Text('Could not verify eligible vehicles')
+                    : _availableVehicles.isEmpty
+                    ? const Text('No eligible Motorpool vehicles')
+                    : const Text('Select a Motorpool vehicle'),
                 decoration: _inputDecoration(
                   'Vehicle',
                   _isRefreshingAvailability
                       ? 'Checking available vehicles...'
-                      : 'Select available vehicle',
+                      : 'Select a Motorpool vehicle',
                   Icons.directions_car_outlined,
                 ),
                 items: _availableVehicles.map((vehicle) {
@@ -969,7 +985,8 @@ class _CreateTripDialogState extends State<_CreateTripDialog> {
                     child: Text(vehicle.label),
                   );
                 }).toList(),
-                onChanged: _availableVehicles.isEmpty
+                onChanged:
+                    _isRefreshingAvailability || _availableVehicles.isEmpty
                     ? null
                     : (value) => setState(() => _selectedVehicleId = value),
               ),
@@ -1257,9 +1274,14 @@ class _CreateTripDialogState extends State<_CreateTripDialog> {
   }
 
   Future<void> _refreshAvailability() async {
+    if (!mounted) return;
+    final revision = ++_availabilityRevision;
     final scheduledDeparture = _buildScheduledDeparture();
 
-    setState(() => _isRefreshingAvailability = true);
+    setState(() {
+      _isRefreshingAvailability = true;
+      _availabilityFailed = false;
+    });
 
     try {
       final driversResponse = await TripService.getAvailableDrivers(
@@ -1287,7 +1309,7 @@ class _CreateTripDialogState extends State<_CreateTripDialog> {
               )
               .toList();
 
-      if (!mounted) return;
+      if (!mounted || revision != _availabilityRevision) return;
 
       setState(() {
         _availableDrivers = refreshedDrivers;
@@ -1308,13 +1330,16 @@ class _CreateTripDialogState extends State<_CreateTripDialog> {
         }
       });
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted || revision != _availabilityRevision) return;
       setState(() {
-        _availableDrivers = List<_DriverOption>.from(widget.drivers);
-        _availableVehicles = List<_VehicleOption>.from(widget.vehicles);
+        _availableDrivers = [];
+        _availableVehicles = [];
+        _selectedDriverId = null;
+        _selectedVehicleId = null;
+        _availabilityFailed = true;
       });
     } finally {
-      if (mounted) {
+      if (mounted && revision == _availabilityRevision) {
         setState(() => _isRefreshingAvailability = false);
       }
     }

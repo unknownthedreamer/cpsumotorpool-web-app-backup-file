@@ -1,7 +1,10 @@
+import '../../../widgets/recorded_trip_route.dart';
 // ignore_for_file: file_names
 import 'package:flutter/material.dart';
 import 'package:cpsumotorpooladmin/widgets/active_vehicles_map.dart';
 import 'package:cpsumotorpooladmin/widgets/app_shell.dart';
+
+import 'package:cpsumotorpooladmin/widgets/saved_destinations_dialog.dart';
 
 class MapPage extends StatelessWidget {
   const MapPage({super.key});
@@ -26,7 +29,19 @@ class MapPage extends StatelessWidget {
                       subtitle:
                           'Vehicle locations, GPS freshness, and tracker heartbeat status',
                     ),
-                    const SizedBox(height: 12),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: OutlinedButton.icon(
+                        onPressed: () => showDialog<void>(
+                          context: context,
+                          builder: (_) => const SavedDestinationsDialog(),
+                        ),
+                        icon: const Icon(Icons.add_location_alt_outlined),
+                        label: const Text('Saved destinations'),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    const RouteColorLegend(),
                     Expanded(
                       child: GlassCard(
                         padding: const EdgeInsets.all(8),
@@ -43,10 +58,21 @@ class MapPage extends StatelessWidget {
                       runSpacing: 6,
                       children: [
                         _MapLegend(
-                          color: AppColors.primary,
-                          label: 'Recent GPS',
+                          color: Color(0xFF9CA3AF),
+                          label: 'Idle vehicle',
                         ),
-                        _MapLegend(color: Colors.grey, label: 'Outdated GPS'),
+                        _MapLegend(
+                          color: Color(0xFF3B82F6),
+                          label: 'Scheduled / pre-trip',
+                        ),
+                        _MapLegend(
+                          color: Color(0xFF16A34A),
+                          label: 'Active authorized trip',
+                        ),
+                        _MapLegend(
+                          color: Color(0xFFF97316),
+                          label: 'Unauthorized movement',
+                        ),
                         _MapLegend(
                           color: Colors.green,
                           label: 'Tracker online',
@@ -56,7 +82,7 @@ class MapPage extends StatelessWidget {
                           label: 'Tracker unstable',
                         ),
                         _MapLegend(
-                          color: Color(0xFF424242),
+                          color: Colors.red,
                           label: 'Tracker unreachable',
                         ),
                         Text(

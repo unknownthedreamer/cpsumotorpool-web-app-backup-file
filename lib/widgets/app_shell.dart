@@ -1,3 +1,5 @@
+import '../services/notification_updates.dart';
+import 'app_notification.dart';
 import 'dart:async';
 import 'dart:ui';
 
@@ -27,6 +29,8 @@ class AdminNotificationsController {
   final ValueNotifier<List<Map<String, dynamic>>> notifications =
       ValueNotifier<List<Map<String, dynamic>>>(const []);
   Future<void>? _refreshRequest;
+  int _inboxRevision = 0;
+  final _updates = NotificationUpdates();
 
   Future<void> refresh() => _refreshRequest ??= _refresh().whenComplete(() {
     _refreshRequest = null;
@@ -34,27 +38,37 @@ class AdminNotificationsController {
 
   Future<void> _refresh() async {
     try {
-      final countResult = await NotificationService.getUnreadCount();
+      final revision = _inboxRevision;
+      final token = await AuthService.getToken();
+      if (token == null || token.isEmpty) {
+        unreadCount.value = 0;
+        notifications.value = const [];
+        return;
+      }
       final listResult = await NotificationService.getNotifications();
+      if (await AuthService.getToken() != token || revision != _inboxRevision)
+        return;
 
-      final count = countResult is Map
-          ? ((countResult['count'] ?? 0) as num).toInt()
-          : 0;
       final items = listResult
           .map<Map<String, dynamic>>(
             (item) => {
+              ...item,
               'id': item['id'] ?? 0,
               'message': item['message'] ?? 'Notification',
               'created_at': item['created_at'] ?? '',
               'event_key': item['event_key'],
               'priority': item['priority'] ?? 'normal',
+              'is_read': item['is_read'] == true,
             },
           )
           .toList();
 
+      _publish(items);
       try {
         final accountScope = await AuthService.getNotificationAccountScope();
         if (accountScope != null) {
+          final message = _updates.observe(accountScope, items);
+          if (message != null) AppNotification.showMessage(message);
           await NotificationSoundService.instance.observeNotifications(
             accountScope: accountScope,
             notifications: items,
@@ -63,21 +77,32 @@ class AdminNotificationsController {
       } catch (error) {
         debugPrint('Admin notification sound processing failed: $error');
       }
-
-      unreadCount.value = count;
-      notifications.value = items;
-    } catch (_) {
-      unreadCount.value = 0;
-      notifications.value = const [];
+    } catch (error) {
+      debugPrint('Notification refresh failed: $error');
     }
   }
 
-  Future<void> markAsReadAndRefresh(int id) async {
-    try {
+  void _publish(List<Map<String, dynamic>> items) {
+    unreadCount.value = items.where((n) => n['is_read'] != true).length;
+    notifications.value = items;
+  }
+
+  Future<void> _updateNotification(int id, {bool delete = false}) async {
+    if (delete) {
+      await NotificationService.deleteNotification(id);
+    } else {
       await NotificationService.markAsRead(id);
-    } finally {
-      await refresh();
     }
+    _inboxRevision++;
+    _publish([
+      for (final item in notifications.value)
+        if (int.tryParse('${item['id']}') != id)
+          item
+        else if (!delete)
+          {...item, 'is_read': true},
+    ]);
+    await _refreshRequest;
+    await refresh();
   }
 
   void showNotificationsDialog(BuildContext context) {
@@ -87,7 +112,9 @@ class AdminNotificationsController {
       builder: (_) {
         return NotificationDialog(
           notifications: items,
-          onAcknowledge: markAsReadAndRefresh,
+          loadNotifications: NotificationService.getNotifications,
+          onAcknowledge: _updateNotification,
+          onDelete: (id) => _updateNotification(id, delete: true),
         );
       },
     );
@@ -298,78 +325,143 @@ class DriverShellAtmosphere extends StatelessWidget {
 }
 
 // ─── App Shell (responsive layout: sidebar + content) ───
+class AdminShellScope extends InheritedWidget {
+  const AdminShellScope({
+    super.key,
+    required this.hosted,
+    required this.authorize,
+    this.currentRoute,
+    required super.child,
+  });
+  final bool hosted;
+  final VoidCallback authorize;
+  final String? currentRoute;
+  static AdminShellScope? of(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<AdminShellScope>();
+  @override
+  bool updateShouldNotify(AdminShellScope oldWidget) =>
+      hosted != oldWidget.hosted || currentRoute != oldWidget.currentRoute;
+}
+
 class AppShell extends StatelessWidget {
-  const AppShell({super.key, required this.currentRoute, required this.child});
+  const AppShell({
+    super.key,
+    required this.currentRoute,
+    required this.child,
+    this.persistentHost = false,
+    this.navigatorKey,
+  });
 
   final String currentRoute;
   final Widget child;
+
+  final bool persistentHost;
+  final GlobalKey<NavigatorState>? navigatorKey;
 
   static final ValueNotifier<bool?> _collapsed = ValueNotifier<bool?>(null);
 
   @override
   Widget build(BuildContext context) {
-    return ValueListenableBuilder<bool?>(
-      valueListenable: _collapsed,
-      builder: (context, collapsed, _) => LayoutBuilder(
-        builder: (context, constraints) {
-          final narrow = constraints.maxWidth < 900;
-          final rail = collapsed ?? (constraints.maxWidth < 1180);
+    if (!persistentHost && (AdminShellScope.of(context)?.hosted ?? false)) {
+      return child;
+    }
+    return _AdminNotificationPolling(
+      child: ValueListenableBuilder<bool?>(
+        valueListenable: _collapsed,
+        builder: (context, collapsed, _) => LayoutBuilder(
+          builder: (context, constraints) {
+            final narrow = constraints.maxWidth < 900;
+            final rail = collapsed ?? (constraints.maxWidth < 1180);
 
-          if (narrow) {
+            if (narrow) {
+              return InteractionLoadingOverlay.coverApp(
+                Scaffold(
+                  backgroundColor: AppColors.background,
+                  appBar: AppBar(
+                    backgroundColor: AppColors.glassFill,
+                    foregroundColor: AppColors.navy,
+                    elevation: 0,
+                    surfaceTintColor: Colors.transparent,
+                    title: Text(
+                      'MotorPool',
+                      style: AppTypography.displayTitle(
+                        fontWeight: FontWeight.w700,
+                        fontSize: 18,
+                      ),
+                    ),
+                  ),
+                  drawer: Drawer(
+                    backgroundColor: Colors.transparent,
+                    child: Builder(
+                      builder: (context) => _Sidebar(
+                        currentRoute: currentRoute,
+                        navigatorKey: navigatorKey,
+                        compact: false,
+                        toggleTooltip: 'Close menu',
+                        onToggle: () => Scaffold.of(context).closeDrawer(),
+                      ),
+                    ),
+                  ),
+                  body: _ShellAtmosphere(child: child),
+                ),
+              );
+            }
+
             return InteractionLoadingOverlay.coverApp(
               Scaffold(
                 backgroundColor: AppColors.background,
-                appBar: AppBar(
-                  backgroundColor: AppColors.glassFill,
-                  foregroundColor: AppColors.navy,
-                  elevation: 0,
-                  surfaceTintColor: Colors.transparent,
-                  title: Text(
-                    'MotorPool',
-                    style: AppTypography.displayTitle(
-                      fontWeight: FontWeight.w700,
-                      fontSize: 18,
-                    ),
+                body: _ShellAtmosphere(
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      _Sidebar(
+                        currentRoute: currentRoute,
+                        navigatorKey: navigatorKey,
+                        compact: rail,
+                        onToggle: () => _collapsed.value = !rail,
+                      ),
+                      Expanded(child: child),
+                    ],
                   ),
                 ),
-                drawer: Drawer(
-                  backgroundColor: Colors.transparent,
-                  child: Builder(
-                    builder: (context) => _Sidebar(
-                      currentRoute: currentRoute,
-                      compact: false,
-                      toggleTooltip: 'Close menu',
-                      onToggle: () => Navigator.pop(context),
-                    ),
-                  ),
-                ),
-                body: _ShellAtmosphere(child: child),
               ),
             );
-          }
-
-          return InteractionLoadingOverlay.coverApp(
-            Scaffold(
-              backgroundColor: AppColors.background,
-              body: _ShellAtmosphere(
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    _Sidebar(
-                      currentRoute: currentRoute,
-                      compact: rail,
-                      onToggle: () => _collapsed.value = !rail,
-                    ),
-                    Expanded(child: child),
-                  ],
-                ),
-              ),
-            ),
-          );
-        },
+          },
+        ),
       ),
     );
   }
+}
+
+class _AdminNotificationPolling extends StatefulWidget {
+  const _AdminNotificationPolling({required this.child});
+  final Widget child;
+  @override
+  State<_AdminNotificationPolling> createState() =>
+      _AdminNotificationPollingState();
+}
+
+class _AdminNotificationPollingState extends State<_AdminNotificationPolling> {
+  late final Timer _timer;
+  @override
+  void initState() {
+    super.initState();
+    final controller = AdminNotificationsController.instance;
+    unawaited(controller.refresh());
+    _timer = Timer.periodic(
+      const Duration(seconds: 15),
+      (_) => controller.refresh(),
+    );
+  }
+
+  @override
+  void dispose() {
+    _timer.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }
 
 // ─── Sidebar Navigation ───
@@ -379,9 +471,11 @@ class _Sidebar extends StatefulWidget {
     this.compact = false,
     required this.onToggle,
     this.toggleTooltip,
+    this.navigatorKey,
   });
 
   final String currentRoute;
+  final GlobalKey<NavigatorState>? navigatorKey;
   final bool compact;
   final VoidCallback onToggle;
   final String? toggleTooltip;
@@ -397,7 +491,6 @@ class _SidebarState extends State<_Sidebar> {
   Timer? _refreshTimer;
   bool _isPageVisible = true;
   bool _isTripCountsRefreshing = false;
-  bool _isNotificationRefreshRunning = false;
   late final _SidebarLifecycleObserver _lifecycleObserver;
 
   @override
@@ -407,7 +500,6 @@ class _SidebarState extends State<_Sidebar> {
     WidgetsBinding.instance.addObserver(_lifecycleObserver);
     _loadName();
     _loadTripCounts();
-    _refreshNotificationBell(background: true);
     _refreshTimer = Timer.periodic(const Duration(seconds: 15), (_) {
       if (!mounted ||
           !_isPageVisible ||
@@ -416,9 +508,6 @@ class _SidebarState extends State<_Sidebar> {
       }
       if (!_isTripCountsRefreshing) {
         _loadTripCounts(background: true);
-      }
-      if (!_isNotificationRefreshRunning) {
-        _refreshNotificationBell(background: true);
       }
     });
   }
@@ -437,30 +526,10 @@ class _SidebarState extends State<_Sidebar> {
       if (!_isTripCountsRefreshing) {
         _loadTripCounts(background: true);
       }
-      if (!_isNotificationRefreshRunning) {
-        _refreshNotificationBell(background: true);
-      }
     } else if (state == AppLifecycleState.inactive ||
         state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden) {
       _isPageVisible = false;
-    }
-  }
-
-  Future<void> _refreshNotificationBell({bool background = false}) async {
-    if (background) {
-      if (_isNotificationRefreshRunning) return;
-      _isNotificationRefreshRunning = true;
-    }
-
-    try {
-      await AdminNotificationsController.instance.refresh();
-    } catch (_) {
-      if (background) return;
-    } finally {
-      if (background) {
-        _isNotificationRefreshRunning = false;
-      }
     }
   }
 
@@ -475,7 +544,10 @@ class _SidebarState extends State<_Sidebar> {
     _isTripCountsRefreshing = true;
 
     try {
+      final token = await AuthService.getToken();
+      if (token == null || token.isEmpty) return;
       final result = await TripService.getAllTrips();
+      if (await AuthService.getToken() != token) return;
       final rawTrips = result is Map && result['data'] is List
           ? result['data'] as List
           : result is List
@@ -526,17 +598,28 @@ class _SidebarState extends State<_Sidebar> {
   }
 
   void _go(BuildContext context, String route) {
-    final current = ModalRoute.of(context)?.settings.name;
+    final navigator =
+        widget.navigatorKey?.currentState ?? Navigator.of(context);
+    final current =
+        AdminShellScope.of(context)?.currentRoute ??
+        ModalRoute.of(context)?.settings.name ??
+        widget.currentRoute;
     if (Scaffold.maybeOf(context)?.isDrawerOpen ?? false) {
-      Navigator.pop(context);
+      Scaffold.of(context).closeDrawer();
     }
     if (current == route) return;
-    Navigator.pushReplacementNamed(context, route);
+    navigator.pushReplacementNamed(route);
   }
 
   Future<void> _confirmLogout(BuildContext context) async {
+    final navigator =
+        widget.navigatorKey?.currentState ?? Navigator.of(context);
+    final dialogHost = navigator.overlay!.context;
+    // The mobile drawer lives above the route Navigator. Close it so it
+    // cannot cover the confirmation dialog or intercept its buttons.
+    Scaffold.maybeOf(context)?.closeDrawer();
     final shouldLogout = await showDialog<bool>(
-      context: context,
+      context: dialogHost,
       builder: (dialogContext) {
         return AlertDialog(
           backgroundColor: Colors.white,
@@ -582,10 +665,11 @@ class _SidebarState extends State<_Sidebar> {
       },
     );
 
-    if (shouldLogout == true && context.mounted) {
+    if (shouldLogout == true && navigator.mounted) {
       await AuthService.logout();
-      if (!context.mounted) return;
-      Navigator.pushNamedAndRemoveUntil(context, '/login', (_) => false);
+      // Closing the drawer may dispose its sidebar context.
+      if (!navigator.mounted) return;
+      navigator.pushNamedAndRemoveUntil('/login', (_) => false);
     }
   }
 
@@ -737,8 +821,12 @@ class _SidebarState extends State<_Sidebar> {
                           horizontal: compact ? 12 : 20,
                         ),
                         child: Row(
+                          mainAxisAlignment: compact
+                              ? MainAxisAlignment.center
+                              : MainAxisAlignment.start,
                           children: [
                             Container(
+                              key: const ValueKey('sidebar-logo'),
                               width: 40,
                               height: 40,
                               decoration: BoxDecoration(
@@ -1059,10 +1147,10 @@ class AdminNotificationBell extends StatelessWidget {
                   padding: const EdgeInsets.symmetric(horizontal: 4),
                   decoration: const BoxDecoration(
                     color: Colors.red,
-                    shape: BoxShape.circle,
+                    borderRadius: BorderRadius.all(Radius.circular(10)),
                   ),
                   child: Text(
-                    bellCount > 9 ? '9+' : bellCount.toString(),
+                    bellCount.toString(),
                     textAlign: TextAlign.center,
                     style: AppTypography.labelCaps(
                       color: Colors.white,

@@ -1,5 +1,6 @@
 // ignore_for_file: file_names
 
+import 'unknown_travels.dart';
 import 'package:cpsumotorpooladmin/widgets/app_notification.dart';
 import 'package:flutter/material.dart';
 import 'package:cpsumotorpooladmin/widgets/admin_layout.dart';
@@ -9,6 +10,8 @@ import 'package:cpsumotorpooladmin/services/trip_service.dart';
 import 'package:cpsumotorpooladmin/widgets/app_shell.dart';
 import 'package:cpsumotorpooladmin/widgets/interaction_loading_overlay.dart';
 import 'package:cpsumotorpooladmin/widgets/skeleton_widgets_web.dart';
+import 'package:cpsumotorpooladmin/widgets/recorded_trip_route.dart';
+import 'package:cpsumotorpooladmin/widgets/trip_activity_timeline.dart';
 
 class TripHistory extends StatelessWidget {
   const TripHistory({super.key});
@@ -25,6 +28,7 @@ class TripHistory extends StatelessWidget {
 class _TripHistoryData {
   const _TripHistoryData({
     required this.id,
+    required this.source,
     required this.driverName,
     required this.vehicle,
     required this.origin,
@@ -34,10 +38,13 @@ class _TripHistoryData {
     required this.returnSchedule,
     required this.returnDeparture,
     required this.returnArrival,
+    required this.outboundDeparture,
+    required this.outboundArrival,
     required this.passengers,
   });
 
   final int id;
+  final String source;
   final String driverName;
   final String vehicle;
   final String origin;
@@ -47,12 +54,26 @@ class _TripHistoryData {
   final String returnSchedule;
   final String returnDeparture;
   final String returnArrival;
+  final String outboundDeparture;
+  final String outboundArrival;
   final List<Map<String, dynamic>> passengers;
 
   factory _TripHistoryData.fromJson(Map<String, dynamic> json) {
     final driver = _map(json['driver']);
     final vehicle = _map(json['vehicle']);
     final returning = TripReturnDetails.fromJson(json);
+    final movements = json['movements'];
+    final outbound = movements is List
+        ? movements.whereType<Map>().where(
+            (item) => '${item['movement_no']}' == '1',
+          )
+        : const Iterable<Map>.empty();
+    final firstMovement = outbound.isEmpty
+        ? const <dynamic, dynamic>{}
+        : outbound.first;
+    String recorded(dynamic value) => DateTime.tryParse(_text(value)) == null
+        ? 'Not recorded'
+        : _dateTime(value);
     final passengers = json['passengers'] is List
         ? (json['passengers'] as List)
               .whereType<Map>()
@@ -62,6 +83,7 @@ class _TripHistoryData {
 
     return _TripHistoryData(
       id: int.tryParse('${json['id'] ?? 0}') ?? 0,
+      source: _text(json['source']).trim().toLowerCase(),
       driverName: _text(driver['name']),
       vehicle: [
         _text(vehicle['name']),
@@ -81,6 +103,8 @@ class _TripHistoryData {
           ? 'Not recorded'
           : _dateTime(returning.arrived),
       passengers: passengers,
+      outboundDeparture: recorded(firstMovement['actual_departure_at']),
+      outboundArrival: recorded(firstMovement['actual_arrival_at']),
     );
   }
 }
@@ -265,37 +289,72 @@ class _TripHistoryContentState extends State<_TripHistoryContent> {
         scrollable: true,
         title: const Text('Trip Details'),
         content: SizedBox(
-          width: 430,
-          child: SingleChildScrollView(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                _detail('Driver', trip.driverName),
-                _detail('Vehicle', trip.vehicle),
-                _detail('Route', '${trip.origin} to ${trip.destination}'),
-                _detail('Purpose', trip.purpose),
-                _detail('Departure', trip.departure),
-                _detail('Return schedule', trip.returnSchedule),
-                _detail('Actual return departure', trip.returnDeparture),
-                _detail('Actual return arrival', trip.returnArrival),
+          width: 560,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _detailSection(
+                'Driver & Vehicle',
+                Icons.local_shipping_outlined,
+                [
+                  _detail('Driver', trip.driverName),
+                  _detail(
+                    'Created by',
+                    trip.source == 'admin'
+                        ? 'Admin'
+                        : trip.source == 'driver'
+                        ? 'Driver'
+                        : 'Not recorded',
+                  ),
+                  _detail('Vehicle', trip.vehicle),
+                  _detail('Route', '${trip.origin} to ${trip.destination}'),
+                  _detail('Purpose', trip.purpose),
+                  _detail(
+                    'Passengers',
+                    trip.passengers.isEmpty
+                        ? 'None'
+                        : trip.passengers
+                              .map((passenger) {
+                                final name = _text(passenger['name']);
+                                final designation = _text(
+                                  passenger['designation'],
+                                );
+                                return designation.isEmpty
+                                    ? name
+                                    : '$name ($designation)';
+                              })
+                              .join(', '),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
+              _detailSection('Planned Schedule', Icons.event_outlined, [
                 _detail(
-                  'Passengers',
-                  trip.passengers.isEmpty
-                      ? 'None'
-                      : trip.passengers
-                            .map((passenger) {
-                              final name = _text(passenger['name']);
-                              final designation = _text(
-                                passenger['designation'],
-                              );
-                              return designation.isEmpty
-                                  ? name
-                                  : '$name ($designation)';
-                            })
-                            .join(', '),
+                  'Scheduled departure',
+                  trip.departure.trim().isEmpty
+                      ? 'Not scheduled'
+                      : _dateTime(trip.departure),
                 ),
-              ],
-            ),
+                _detail('Scheduled return departure', trip.returnSchedule),
+              ]),
+              const SizedBox(height: 14),
+              _detailSection('Actual Travel', Icons.route_outlined, [
+                _detail('Outbound departure', trip.outboundDeparture),
+                _detail('Arrival at destination', trip.outboundArrival),
+                _detail('Return departure', trip.returnDeparture),
+                _detail('Return arrival', trip.returnArrival),
+              ]),
+              const SizedBox(height: 14),
+              _detailSection('Trip Activity Timeline', Icons.history, [
+                TripActivityTimeline(tripId: trip.id),
+                const SizedBox(height: 14),
+              ]),
+              const SizedBox(height: 14),
+              _detailSection('Actual Route', Icons.map_outlined, [
+                RecordedTripRoute(tripId: trip.id),
+                const SizedBox(height: 14),
+              ]),
+            ],
           ),
         ),
         actions: [
@@ -345,6 +404,41 @@ class _TripHistoryContentState extends State<_TripHistoryContent> {
     );
   }
 
+  Widget _detailSection(String title, IconData icon, List<Widget> details) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 2),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF8FAF9),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: AppColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(icon, size: 20, color: AppColors.primaryDark),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  title,
+                  style: const TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                    color: AppColors.primaryDark,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const Divider(height: 24),
+          ...details,
+        ],
+      ),
+    );
+  }
+
   void _message(String value, {bool error = false}) {
     AppNotification.show(
       context,
@@ -363,43 +457,62 @@ class _TripHistoryContentState extends State<_TripHistoryContent> {
           onRefresh: () => _loadTrips(),
           child: AdminPageScaffold(
             title: 'Trip History',
-            child: SingleChildScrollView(
-              physics: const AlwaysScrollableScrollPhysics(),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text(
-                        'Completed Trips',
-                        style: AppTypography.bodyStyle(
-                          fontSize: 17,
-                          fontWeight: FontWeight.w700,
-                          color: AppColors.navy,
-                        ),
-                      ),
-                      Text(
-                        _searchController.text.isEmpty
-                            ? '$_totalRecords records'
-                            : '${_filteredTrips.length} of $_totalRecords records',
-                        style: AppTypography.bodyStyle(
-                          fontSize: 13,
-                          color: AppColors.mutedDark,
-                        ),
-                      ),
-                    ],
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: OutlinedButton.icon(
+                    onPressed: () => showDialog<void>(
+                      context: context,
+                      builder: (_) => const UnknownTravels(),
+                    ),
+                    icon: const Icon(Icons.route_outlined),
+                    label: const Text('Unknown Travels'),
                   ),
-                  const SizedBox(height: 16),
-                  _buildSearchBar(),
-                  const SizedBox(height: 16),
-                  _table(),
-                  if (_lastPage > 1) ...[
-                    const SizedBox(height: 16),
-                    _buildPaginationControls(),
-                  ],
-                ],
-              ),
+                ),
+                const SizedBox(height: 12),
+                Expanded(
+                  child: SingleChildScrollView(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Text(
+                              'Completed Trips',
+                              style: AppTypography.bodyStyle(
+                                fontSize: 17,
+                                fontWeight: FontWeight.w700,
+                                color: AppColors.navy,
+                              ),
+                            ),
+                            Text(
+                              _searchController.text.isEmpty
+                                  ? '$_totalRecords records'
+                                  : '${_filteredTrips.length} of $_totalRecords records',
+                              style: AppTypography.bodyStyle(
+                                fontSize: 13,
+                                color: AppColors.mutedDark,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 16),
+                        _buildSearchBar(),
+                        const SizedBox(height: 16),
+                        _table(),
+                        if (_lastPage > 1) ...[
+                          const SizedBox(height: 16),
+                          _buildPaginationControls(),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
         ),
@@ -568,13 +681,39 @@ class _TripHistoryContentState extends State<_TripHistoryContent> {
           const SizedBox(width: 12),
           Expanded(
             flex: 5,
-            child: Text(
-              trip.driverName.isEmpty ? 'Unknown Driver' : trip.driverName,
-              style: const TextStyle(
-                fontSize: 14,
-                fontWeight: FontWeight.w600,
-                color: AppColors.navy,
-              ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  trip.driverName.isEmpty ? 'Unknown Driver' : trip.driverName,
+                  style: const TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                    color: AppColors.navy,
+                  ),
+                ),
+                if (trip.source == 'admin') ...[
+                  const SizedBox(height: 6),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 4,
+                    ),
+                    decoration: BoxDecoration(
+                      color: AppColors.primary.withValues(alpha: 0.1),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: const Text(
+                      'Created by Admin',
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: AppColors.primary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
+              ],
             ),
           ),
           Expanded(

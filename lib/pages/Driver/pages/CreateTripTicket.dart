@@ -2,6 +2,7 @@ import 'package:cpsumotorpooladmin/widgets/app_notification.dart';
 import 'package:flutter/material.dart';
 import 'package:cpsumotorpooladmin/services/assignment_service.dart';
 import 'package:cpsumotorpooladmin/services/trip_service.dart';
+import 'package:cpsumotorpooladmin/widgets/saved_destination_picker.dart';
 import 'package:cpsumotorpooladmin/widgets/app_shell.dart';
 
 // === Create trip ticket page: multi-step driver request form ===
@@ -354,11 +355,16 @@ class _CreateTripTicketState extends State<CreateTripTicket> {
                 icon: Icons.trip_origin,
                 validator: _required,
               ),
-              _buildField(
-                label: 'Destination',
-                controller: _destinationController,
-                icon: Icons.location_on_outlined,
-                validator: _required,
+              Column(
+                children: [
+                  _buildField(
+                    label: 'Destination',
+                    controller: _destinationController,
+                    icon: Icons.location_on_outlined,
+                    validator: _required,
+                  ),
+                  SavedDestinationPicker(controller: _destinationController),
+                ],
               ),
             ),
             _buildField(
@@ -1130,7 +1136,13 @@ class _CreateTripTicketState extends State<CreateTripTicket> {
       setState(() => _isSubmitting = false);
       AppNotification.show(
         context,
-        SnackBar(content: Text('Unable to submit trip ticket: $error')),
+        SnackBar(
+          content: Text(
+            error is TripRequestException
+                ? error.message
+                : 'Unable to submit trip ticket: $error',
+          ),
+        ),
       );
     }
   }
