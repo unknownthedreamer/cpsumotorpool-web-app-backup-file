@@ -96,6 +96,10 @@ class _ActiveVehiclesMapState extends State<ActiveVehiclesMap>
 
       final updatedVehicles = <VehicleTrackingData>[];
       final failures = <String>[];
+      final previousLocations = {
+        for (final item in _trackedVehicles)
+          item.vehicle.vehicleId: item.location,
+      };
 
       for (final vehicle in vehicles) {
         if (!mounted) return;
@@ -103,8 +107,19 @@ class _ActiveVehiclesMapState extends State<ActiveVehiclesMap>
         try {
           final location = await widget.loadLocation(vehicle.vehicleId);
           if (location != null) {
+            if (location.vehicleId != vehicle.vehicleId) {
+              throw const FormatException(
+                'GPS response belongs to another vehicle.',
+              );
+            }
+            final previous = previousLocations[vehicle.vehicleId];
             updatedVehicles.add(
-              VehicleTrackingData(vehicle: vehicle, location: location),
+              VehicleTrackingData(
+                vehicle: vehicle,
+                location: previous != null && location.precedes(previous)
+                    ? previous
+                    : location,
+              ),
             );
           }
         } on GpsAccessException {
@@ -114,16 +129,11 @@ class _ActiveVehiclesMapState extends State<ActiveVehiclesMap>
             '${vehicle.plate}: ${error.toString().replaceFirst('Exception: ', '')}',
           );
           // Retain this vehicle's last known position during transient failures.
-          for (final previous in _trackedVehicles) {
-            if (previous.vehicle.vehicleId == vehicle.vehicleId) {
-              updatedVehicles.add(
-                VehicleTrackingData(
-                  vehicle: vehicle,
-                  location: previous.location,
-                ),
-              );
-              break;
-            }
+          final previous = previousLocations[vehicle.vehicleId];
+          if (previous != null) {
+            updatedVehicles.add(
+              VehicleTrackingData(vehicle: vehicle, location: previous),
+            );
           }
         }
       }
@@ -185,11 +195,27 @@ class _ActiveVehiclesMapState extends State<ActiveVehiclesMap>
 
   // === Format GPS recording time ===
 
-  String _tripStatus(GpsLocation location) {
+  String _tripStatus(TrackedVehicle vehicle, GpsLocation location) {
     if (!location.tripContextAvailable) return 'Trip assignment unavailable';
     final trip = location.trip;
-    if (trip == null) return 'No scheduled or active trip';
-    return 'Trip #${trip.id}: ${trip.status}\n'
+    if (trip == null) {
+      return 'No scheduled or active trip\nTravel classification unavailable';
+    }
+    final started =
+        trip.actualDeparture != null || trip.activeMovementNo != null;
+    final status = trip.status == 'active' && started
+        ? 'Active'
+        : !started &&
+              (trip.status == 'scheduled' || trip.status == 'approved') &&
+              vehicle.availabilityStatus == TrackerAvailability.online &&
+              vehicle.lastHeartbeatReceivedAt != null &&
+              location.isRecent &&
+              !location.isRecovered
+        ? 'GPS on — trip not started'
+        : trip.status == 'active'
+        ? 'Trip start time unavailable'
+        : trip.status;
+    return 'Trip #${trip.id}: $status\n'
         'Scheduled: ${_formatRecordedAt(trip.scheduledDeparture)}'
         '${trip.departureOverdue ? '\nNot started — 5-minute grace period passed' : ''}'
         '${trip.actualDeparture == null ? '' : '\nStarted: ${_formatRecordedAt(trip.actualDeparture!)}'}'
@@ -217,7 +243,7 @@ class _ActiveVehiclesMapState extends State<ActiveVehiclesMap>
         : _formatRecordedAt(location.recordedAt);
     return 'Last heartbeat: $heartbeatTime · ${vehicle.availabilityStatus.label}\n'
         'Last GPS update: $gpsTime'
-        '${location != null && !location.isRecent ? ' · Last known location' : ''}';
+        '${location != null && (!location.isRecent || location.isRecovered || vehicle.availabilityStatus != TrackerAvailability.online) ? ' · Last known location' : ''}';
   }
 
   void _showTrackerStatus() {
@@ -361,7 +387,7 @@ class _ActiveVehiclesMapState extends State<ActiveVehiclesMap>
                           'Satellites: ${item.location.satellites ?? 'Unknown'}\n'
                           '${_trackingStatus(item.vehicle, item.location)}\n'
                           'GPS freshness: ${item.location.isRecent ? 'Recent GPS' : 'Outdated GPS'}\n'
-                          '${_tripStatus(item.location)}',
+                          '${_tripStatus(item.vehicle, item.location)}',
                       child: GestureDetector(
                         onTap:
                             widget.interactive &&
@@ -374,7 +400,9 @@ class _ActiveVehiclesMapState extends State<ActiveVehiclesMap>
                           key: ValueKey(
                             'vehicle-marker-pin-${item.vehicle.deviceId}',
                           ),
-                          isRecent: item.location.isRecent,
+                          isRecent:
+                              item.location.isRecent &&
+                              !item.location.isRecovered,
                           availabilityStatus: item.vehicle.availabilityStatus,
                         ),
                       ),

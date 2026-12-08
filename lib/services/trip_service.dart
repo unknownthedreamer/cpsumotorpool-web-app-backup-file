@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:cpsumotorpooladmin/pages/services/auth_service.dart';
 import 'api_config.dart';
+import 'gps_service.dart';
 
 class DestinationPinException implements Exception {
   const DestinationPinException(this.message);
@@ -36,10 +37,17 @@ class TripService {
   }
 
   static Future<Map<String, dynamic>> getRecordedRoute(int tripId) async {
+    final headers = await _headers();
     final response = await ApiReads.get(
       ApiConfig.apiUri('trips/$tripId/recorded-route'),
-      headers: await _headers(),
+      headers: headers,
     );
+    final token = await AuthService.getToken();
+    if (headers['Authorization'] != 'Bearer $token' ||
+        response.statusCode == 401 ||
+        response.statusCode == 403) {
+      throw const GpsAccessException('GPS access denied. Please log in again.');
+    }
     return await _parseResponse(response) as Map<String, dynamic>;
   }
 

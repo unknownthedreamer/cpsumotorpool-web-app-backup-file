@@ -295,6 +295,11 @@ class _DeviceRegistryPageState extends State<DeviceRegistryPage> {
                   style: TextStyle(fontSize: 14, fontWeight: FontWeight.w500),
                 ),
                 const SizedBox(height: 8),
+                const Text(
+                  'Check for unsent GPS records before reassigning. '
+                  'Delayed uploads may be stored under the new vehicle.',
+                ),
+                const SizedBox(height: 8),
                 DropdownButtonFormField<int>(
                   isExpanded: true,
                   value: selectedVehicleId,

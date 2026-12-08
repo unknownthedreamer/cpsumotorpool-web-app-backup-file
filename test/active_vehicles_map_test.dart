@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:cpsumotorpooladmin/models/tracker_availability.dart';
 import 'package:cpsumotorpooladmin/services/gps_service.dart';
 import 'package:cpsumotorpooladmin/services/api_reads.dart';
 import 'package:cpsumotorpooladmin/widgets/active_vehicles_map.dart';
@@ -33,9 +34,55 @@ GpsLocation location(int id, {double latitude = 10.589795}) => GpsLocation(
 );
 
 void main() {
+  testWidgets(
+    'a delayed response keeps the newer registered vehicle position',
+    (tester) async {
+      var refresh = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ActiveVehiclesMap(
+              loadVehicles: () async {
+                refresh++;
+                return vehicles;
+              },
+              loadLocation: (id) async => GpsLocation(
+                id: refresh,
+                vehicleId: id,
+                latitude: id == 7 && refresh == 1 ? 10.5 : (id == 7 ? 9 : 11),
+                longitude: 123.4,
+                recordedAt: DateTime.utc(
+                  2026,
+                  11,
+                  id == 7 && refresh > 1 ? 17 : 18,
+                ),
+                uploadSource: refresh > 1 ? 'recovered_lora' : 'live_lte',
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      final mapBefore = tester.element(find.byType(FlutterMap));
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pump();
+      final markers = tester.widget<MarkerLayer>(find.byType(MarkerLayer));
+      expect(markers.markers.map((marker) => marker.point.latitude), [
+        10.5,
+        11,
+      ]);
+      expect(
+        identical(mapBefore, tester.element(find.byType(FlutterMap))),
+        isTrue,
+      );
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
   for (final state in [
     'unassigned',
     'scheduled',
+    'waiting',
     'active',
     'stale',
     'legacy',
@@ -61,13 +108,27 @@ void main() {
             .subtract(Duration(seconds: state == 'stale' ? 120 : 15))
             .toIso8601String(),
         if (state != 'legacy')
-          'trip': ['scheduled', 'active'].contains(state) ? trip : null,
+          'trip': ['scheduled', 'waiting', 'active'].contains(state)
+              ? trip
+              : null,
       });
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
             body: ActiveVehiclesMap(
-              loadVehicles: () async => [vehicles.first],
+              loadVehicles: () async => [
+                if (state == 'waiting')
+                  TrackedVehicle(
+                    vehicleId: 7,
+                    deviceId: 'VEHICLE-01',
+                    plate: 'ABC 1234',
+                    name: 'Hiace',
+                    availabilityStatus: TrackerAvailability.online,
+                    lastHeartbeatReceivedAt: DateTime.now(),
+                  )
+                else
+                  vehicles.first,
+              ],
               loadLocation: (_) async => gps,
             ),
           ),
@@ -99,7 +160,11 @@ void main() {
       );
       expect(
         tooltip.message,
-        contains('Last heartbeat: No heartbeat recorded'),
+        contains(
+          state == 'waiting'
+              ? 'GPS on — trip not started'
+              : 'Last heartbeat: No heartbeat recorded',
+        ),
       );
       expect(tooltip.message, contains('Last GPS update:'));
       await tester.pumpWidget(const SizedBox());
@@ -242,22 +307,14 @@ void main() {
   testWidgets('fresh GPS is green and stale GPS is gray after refresh', (
     tester,
   ) async {
-    var stale = false;
+    var now = DateTime.utc(2026, 11, 18, 13);
+    final gps = _ClockedLocation(now, () => now);
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
           body: ActiveVehiclesMap(
             loadVehicles: () async => [vehicles.first],
-            loadLocation: (_) async => GpsLocation.fromJson({
-              'id': 1,
-              'vehicle_id': 7,
-              'latitude': 10.589795,
-              'longitude': 123.476213,
-              'recorded_at': DateTime.now()
-                  .toUtc()
-                  .subtract(Duration(seconds: stale ? 120 : 15))
-                  .toIso8601String(),
-            }),
+            loadLocation: (_) async => gps,
           ),
         ),
       ),
@@ -280,7 +337,7 @@ void main() {
 
     expect(find.textContaining('1 recent GPS / 1 registered'), findsOneWidget);
     expect(markerColor(), AppColors.primary);
-    stale = true;
+    now = now.add(const Duration(minutes: 2));
     await tester.pump(const Duration(seconds: 5));
     await tester.pump();
     expect(find.textContaining('0 recent GPS / 1 registered'), findsOneWidget);

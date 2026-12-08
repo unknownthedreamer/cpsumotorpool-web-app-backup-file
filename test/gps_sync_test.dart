@@ -206,6 +206,17 @@ void main() {
                       {
                         'device': {'device_id': 'REAL-TRACKER-$page'},
                         'recorded_at': '2026-11-18T01:00:00Z',
+                        if (page == 1) ...{
+                          'id': 21,
+                          'record_id': 'REAL-TRACKER-1-123',
+                          'received_at': '2026-11-19 02:00:00',
+                          'upload_source': 'recovered_lora',
+                          'recorded_vehicle': {'name': 'Former vehicle'},
+                          'transfer': {
+                            'state': 'uploaded',
+                            'reported_at': '2026-11-19T02:00:00Z',
+                          },
+                        },
                         'latitude': 10.5,
                         'longitude': 123.4,
                         'satellites': 12,
@@ -218,11 +229,22 @@ void main() {
           );
           await tester.pumpAndSettle();
           expect(find.text('REAL-TRACKER-1'), findsOneWidget);
+          expect(find.text('Gateway status delayed'), findsOneWidget);
           expect(find.text('10.5, 123.4'), findsNothing);
           expect(find.text('Next'), findsNothing);
           await tester.tap(find.text('View Details'));
           await tester.pumpAndSettle();
           expect(find.text('2026-11-18 09:00:00 PHT'), findsOneWidget);
+          expect(
+            find.descendant(
+              of: find.byType(AlertDialog),
+              matching: find.text('2026-11-19 10:00:00 PHT'),
+            ),
+            findsOneWidget,
+          );
+          expect(find.text('REAL-TRACKER-1-123'), findsOneWidget);
+          expect(find.text('Former vehicle'), findsOneWidget);
+          expect(find.text('LoRa recovery'), findsOneWidget);
           expect(find.text('GPS-001'), findsNothing);
           expect(tester.takeException(), isNull);
           await tester.ensureVisible(find.text('Next'));

@@ -1,3 +1,12 @@
+DateTime? parseGpsTimestamp(Object? value) {
+  if (value is! String || value.trim().isEmpty) return null;
+  final timestamp = value.trim();
+  final hasOffset = RegExp(
+    r'[Tt ].*(?:[zZ]|[+-]\d{2}(?::?\d{2})?)$',
+  ).hasMatch(timestamp);
+  return DateTime.tryParse(hasOffset ? timestamp : '${timestamp}Z')?.toUtc();
+}
+
 String? formatPhilippineTimestamp(
   String? value, {
   bool naiveTimestampIsUtc = false,

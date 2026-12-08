@@ -5,6 +5,7 @@ import 'package:cpsumotorpooladmin/services/gps_sync_service.dart';
 import 'package:cpsumotorpooladmin/services/gps_service.dart';
 import 'package:cpsumotorpooladmin/widgets/admin_layout.dart';
 import 'package:cpsumotorpooladmin/widgets/app_shell.dart';
+import '../../../utils/philippine_time.dart';
 
 class SyncLogs extends StatefulWidget {
   const SyncLogs({super.key, this.loadLogs});
@@ -71,7 +72,7 @@ class _SyncLogsState extends State<SyncLogs> with WidgetsBindingObserver {
   }
 
   String _time(dynamic value) {
-    final parsed = DateTime.tryParse('$value');
+    final parsed = value is DateTime ? value : parseGpsTimestamp(value);
     if (parsed == null) return 'Unavailable';
     final pht = parsed.toUtc().add(const Duration(hours: 8));
     return '${pht.toIso8601String().substring(0, 19).replaceFirst('T', ' ')} PHT';
@@ -126,10 +127,13 @@ class _SyncLogsState extends State<SyncLogs> with WidgetsBindingObserver {
     );
     final plate = _label(vehicle['plate_no'], '');
     final title = plate.isEmpty ? vehicleName : '$vehicleName · $plate';
-    final uploaded = records
-        .map((entry) => entry['received_at'] ?? entry['created_at'])
-        .where((timestamp) => timestamp != null)
-        .firstOrNull;
+    DateTime? uploaded;
+    for (final entry in records) {
+      final receipt = parseGpsTimestamp(entry['received_at']);
+      if (receipt != null && (uploaded == null || receipt.isAfter(uploaded))) {
+        uploaded = receipt;
+      }
+    }
     Map? transfer;
     for (final report
         in records.map((entry) => entry['transfer']).whereType<Map>()) {
@@ -141,7 +145,7 @@ class _SyncLogsState extends State<SyncLogs> with WidgetsBindingObserver {
     }
     final recentLoRa = records.any((entry) {
       if (entry['upload_source'] != 'recovered_lora') return false;
-      final received = DateTime.tryParse('${entry['received_at']}');
+      final received = parseGpsTimestamp(entry['received_at']);
       if (received == null) return false;
       final age = DateTime.now().difference(received);
       return !age.isNegative && age < const Duration(minutes: 2);
@@ -149,13 +153,13 @@ class _SyncLogsState extends State<SyncLogs> with WidgetsBindingObserver {
     final uploadStatus = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(uploaded == null ? 'No upload yet' : _time(uploaded)),
+        Text(uploaded == null ? 'Receipt time unavailable' : _time(uploaded)),
         if (transfer != null)
           _transferStatus(transfer)
         else if (recentLoRa) ...[
           const SizedBox(height: 4),
           const Text(
-            'LoRa data received',
+            'LoRa record stored',
             style: TextStyle(
               color: AppColors.primary,
               fontSize: 12,
@@ -195,7 +199,7 @@ class _SyncLogsState extends State<SyncLogs> with WidgetsBindingObserver {
             _mobileField('Campus', campus),
             _mobileField('Assigned driver', driverName),
             const Text(
-              'Last upload',
+              'Last backend receipt',
               style: TextStyle(color: AppColors.mutedDark, fontSize: 12),
             ),
             uploadStatus,
@@ -208,14 +212,11 @@ class _SyncLogsState extends State<SyncLogs> with WidgetsBindingObserver {
   }
 
   Widget _transferStatus(Map report) {
-    final timestamp = DateTime.tryParse('${report['reported_at']}');
+    final timestamp = parseGpsTimestamp(report['reported_at']);
     final state = report['state'];
+    final age = timestamp == null ? null : DateTime.now().difference(timestamp);
     final stale =
-        (state == 'receiving' ||
-            state == 'waiting_for_connection' ||
-            state == 'upload_delayed') &&
-        (timestamp == null ||
-            DateTime.now().difference(timestamp) > const Duration(seconds: 90));
+        age == null || age.isNegative || age > const Duration(seconds: 90);
     final label = stale
         ? 'Gateway status delayed'
         : switch (state) {
@@ -223,13 +224,13 @@ class _SyncLogsState extends State<SyncLogs> with WidgetsBindingObserver {
             'waiting_for_connection' => 'Waiting for connection',
             'upload_delayed' => 'Upload delayed',
             'needs_review' => 'Needs review',
-            'uploaded' => 'Uploaded',
+            'uploaded' => 'Gateway reported upload',
             _ => 'Gateway status unavailable',
           };
     final pending = int.tryParse('${report['pending_count']}') ?? 0;
     final review = int.tryParse('${report['review_count']}') ?? 0;
     final counts = [
-      if (pending > 0) '$pending queued',
+      if (pending > 0) '$pending in gateway report',
       if (review > 0) '$review for review',
     ].join(' · ');
     return Padding(
@@ -299,11 +300,12 @@ class _SyncLogsState extends State<SyncLogs> with WidgetsBindingObserver {
       final rows = _groups.entries.map(
         (entry) => _vehicleRow(entry.key, entry.value, wide),
       );
-      if (!wide)
+      if (!wide) {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: rows.toList(),
         );
+      }
       return GlassCard(
         child: Column(
           children: [
@@ -313,10 +315,10 @@ class _SyncLogsState extends State<SyncLogs> with WidgetsBindingObserver {
                 color: AppColors.mutedDark,
               ),
               child: _desktopRow(const [
-                Text('Vehicle'),
+                Text('Current vehicle'),
                 Text('Campus'),
                 Text('Assigned driver'),
-                Text('Last upload'),
+                Text('Last backend receipt'),
                 SizedBox.shrink(),
               ]),
             ),
@@ -356,10 +358,12 @@ class _SyncLogsState extends State<SyncLogs> with WidgetsBindingObserver {
     child: DataTable(
       columns: const [
         DataColumn(label: Text('Device')),
-        DataColumn(label: Text('Vehicle at capture')),
-        DataColumn(label: Text('Captured (PHT)')),
-        DataColumn(label: Text('Uploaded (PHT)')),
+        DataColumn(label: Text('Stored vehicle')),
+        DataColumn(label: Text('Record ID')),
+        DataColumn(label: Text('GPS capture (PHT)')),
+        DataColumn(label: Text('Backend receipt (PHT)')),
         DataColumn(label: Text('Source')),
+        DataColumn(label: Text('Storage')),
         DataColumn(label: Text('Coordinates')),
       ],
       rows: records.map((r) {
@@ -368,7 +372,8 @@ class _SyncLogsState extends State<SyncLogs> with WidgetsBindingObserver {
           'recovered_lora' => 'LoRa recovery',
           'recovered_lte' => 'LTE recovery',
           'live_lte' => 'Live LTE',
-          _ => 'Not recorded',
+          null => 'Not recorded (legacy)',
+          _ => 'Unrecognized source',
         };
         return DataRow(
           cells: [
@@ -386,10 +391,18 @@ class _SyncLogsState extends State<SyncLogs> with WidgetsBindingObserver {
                     : '${r['vehicle_id'] ?? 'Not recorded'}',
               ),
             ),
+            DataCell(Text(_label(r['record_id'], 'Not recorded'))),
             DataCell(Text(_time(r['recorded_at']))),
-            DataCell(Text(_time(r['received_at'] ?? r['created_at']))),
+            DataCell(Text(_time(r['received_at']))),
             DataCell(Text(source)),
-            DataCell(Text('${r['latitude']}, ${r['longitude']}')),
+            DataCell(Text(r['id'] != null ? 'Stored' : 'Unavailable')),
+            DataCell(
+              Text(
+                r['latitude'] != null && r['longitude'] != null
+                    ? '${r['latitude']}, ${r['longitude']}'
+                    : 'Unavailable',
+              ),
+            ),
           ],
         );
       }).toList(),
