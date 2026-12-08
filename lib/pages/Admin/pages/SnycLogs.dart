@@ -7,6 +7,7 @@ import '../../../services/gps_service.dart';
 import '../../../services/hybrid_tracking_service.dart';
 import '../../../widgets/app_shell.dart';
 import '../../../widgets/hybrid_sync_details.dart';
+import 'gps_receipt_log.dart';
 
 class SyncLogs extends StatefulWidget {
   const SyncLogs({super.key, this.loadLogs});
@@ -181,6 +182,12 @@ class _SyncLogsState extends State<SyncLogs> with WidgetsBindingObserver {
                   _status,
                   syncStatuses,
                   (value) => _status = value,
+                ),
+                TextButton(
+                  onPressed: () => Navigator.of(context).push<void>(
+                    MaterialPageRoute(builder: (_) => const GpsReceiptLog()),
+                  ),
+                  child: const Text('GPS receipts'),
                 ),
                 IconButton(
                   tooltip: 'Refresh sync logs',

@@ -12,6 +12,8 @@ import 'package:cpsumotorpooladmin/widgets/interaction_loading_overlay.dart';
 import 'package:cpsumotorpooladmin/widgets/skeleton_widgets_web.dart';
 import 'package:cpsumotorpooladmin/widgets/recorded_trip_route.dart';
 import 'package:cpsumotorpooladmin/widgets/trip_activity_timeline.dart';
+import 'package:cpsumotorpooladmin/widgets/unknown_travel_alerts.dart';
+import 'package:cpsumotorpooladmin/utils/philippine_time.dart';
 
 class TripHistory extends StatelessWidget {
   const TripHistory({super.key});
@@ -114,31 +116,8 @@ Map<String, dynamic> _map(dynamic value) =>
 
 String _text(dynamic value) => value?.toString() ?? '';
 
-String _dateTime(dynamic value) {
-  final date = DateTime.tryParse(_text(value))?.toLocal();
-  if (date == null) return '-';
-  final hour = date.hour == 0
-      ? 12
-      : (date.hour > 12 ? date.hour - 12 : date.hour);
-  final minute = date.minute.toString().padLeft(2, '0');
-  final period = date.hour >= 12 ? 'PM' : 'AM';
-  return '${_month(date.month)} ${date.day}, ${date.year} at $hour:$minute $period';
-}
-
-String _month(int month) => const [
-  'Jan',
-  'Feb',
-  'Mar',
-  'Apr',
-  'May',
-  'Jun',
-  'Jul',
-  'Aug',
-  'Sep',
-  'Oct',
-  'Nov',
-  'Dec',
-][month - 1];
+String _dateTime(dynamic value) =>
+    formatPhilippineTimestamp(_text(value)) ?? '-';
 
 class _TripHistoryContent extends StatefulWidget {
   const _TripHistoryContent();
@@ -501,6 +480,23 @@ class _TripHistoryContentState extends State<_TripHistoryContent> {
                           ],
                         ),
                         const SizedBox(height: 16),
+                        OutlinedButton.icon(
+                          onPressed: () {
+                            final inbox = AdminNotificationsController.instance;
+                            inbox.refresh();
+                            showDialog<void>(
+                              context: context,
+                              builder: (_) => ValueListenableBuilder(
+                                valueListenable: inbox.notifications,
+                                builder: (_, alerts, _) =>
+                                    UnknownTravelAlerts(notifications: alerts),
+                              ),
+                            );
+                          },
+                          icon: const Icon(Icons.alt_route),
+                          label: const Text('Unknown travel alerts'),
+                        ),
+                        const SizedBox(height: 12),
                         _buildSearchBar(),
                         const SizedBox(height: 16),
                         _table(),

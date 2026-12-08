@@ -4,6 +4,7 @@ import 'package:latlong2/latlong.dart';
 
 import '../services/hybrid_tracking_service.dart';
 import '../services/trip_service.dart';
+import '../services/gps_service.dart';
 import '../utils/philippine_time.dart';
 
 const liveRouteColor = Color(0xFF16A34A);
@@ -36,14 +37,21 @@ class RouteGeometry {
           _ => null,
         };
         if (color == null) continue;
-        var run = <LatLng>[];
+        var run = <(DateTime?, LatLng)>[];
+        final seenSamples = <(DateTime?, LatLng)>{};
         void flush() {
+          if (run.every((sample) => sample.$1 != null)) {
+            run.sort((a, b) => a.$1!.compareTo(b.$1!));
+          }
+          final coordinates = run.map((sample) => sample.$2).toList();
           if (run.length > 1) {
-            lines.add(Polyline(points: run, color: color, strokeWidth: 4));
+            lines.add(
+              Polyline(points: coordinates, color: color, strokeWidth: 4),
+            );
           } else if (run.length == 1) {
             samples.add(
               Marker(
-                point: run.single,
+                point: coordinates.single,
                 child: Icon(Icons.circle, color: color, size: 10),
               ),
             );
@@ -62,7 +70,11 @@ class RouteGeometry {
           if (coordinate != null &&
               (point['original_delivery'] == null ||
                   point['original_delivery'] == segment['delivery'])) {
-            run.add(coordinate);
+            final time = parseGpsTimestamp(
+              point['captured_at'] ?? point['recorded_at'],
+            );
+            final sample = (time, coordinate);
+            if (time == null || seenSamples.add(sample)) run.add(sample);
           }
         }
         flush();
@@ -156,37 +168,78 @@ class RecordedTripRoute extends StatefulWidget {
 }
 
 class _RecordedTripRouteState extends State<RecordedTripRoute> {
-  late Future<ApiRow> _route = TripService.getRecordedRoute(widget.tripId);
+  Map<String, dynamic>? _route;
+  bool _loading = true;
+  bool _failed = false;
+  int _generation = 0;
 
-  void _refresh() =>
-      setState(() => _route = TripService.getRecordedRoute(widget.tripId));
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
 
   @override
   void didUpdateWidget(covariant RecordedTripRoute oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.tripId != widget.tripId) {
-      _route = TripService.getRecordedRoute(widget.tripId);
+      _route = null;
+      _load();
+    }
+  }
+
+  Future<void> _load() async {
+    final generation = ++_generation;
+    setState(() {
+      _loading = true;
+      _failed = false;
+    });
+    try {
+      final route = await TripService.getRecordedRoute(widget.tripId);
+      if (!mounted || generation != _generation) return;
+      setState(() => _route = route);
+    } catch (error) {
+      if (!mounted || generation != _generation) return;
+      setState(() {
+        if (error is GpsAccessException) _route = null;
+        _failed = true;
+      });
+    } finally {
+      if (mounted && generation == _generation) {
+        setState(() => _loading = false);
+      }
     }
   }
 
   @override
-  Widget build(BuildContext context) => FutureBuilder<ApiRow>(
-    future: _route,
-    builder: (context, snapshot) => Column(
+  Widget build(BuildContext context) {
+    final route = _route;
+    return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        if (snapshot.connectionState != ConnectionState.done)
-          const LinearProgressIndicator(),
-        if (snapshot.hasError) const Text('Unable to load the recorded route.'),
-        if (snapshot.hasData && !snapshot.hasError)
-          RecordedRouteMap(legs: apiRows(snapshot.data?['legs'])),
-        TextButton(
-          onPressed: _refresh,
-          child: Text(snapshot.hasError ? 'Retry' : 'Refresh recorded route'),
+        TextButton.icon(
+          onPressed: _loading ? null : _load,
+          icon: const Icon(Icons.refresh, size: 16),
+          label: Text(_failed ? 'Retry' : 'Refresh recorded route'),
         ),
+        SizedBox(
+          height: 2,
+          child: _loading ? const LinearProgressIndicator() : null,
+        ),
+        if (route != null)
+          KeyedSubtree(
+            key: ValueKey(widget.tripId),
+            child: RecordedRouteMap(legs: apiRows(route['legs'])),
+          ),
+        if (_failed)
+          Text(
+            route == null
+                ? 'Unable to load the recorded route.'
+                : 'Unable to refresh. Showing the last loaded route.',
+          ),
       ],
-    ),
-  );
+    );
+  }
 }
 
 class RecordedRouteMap extends StatelessWidget {
@@ -196,6 +249,27 @@ class RecordedRouteMap extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final geometry = RouteGeometry(legs);
+    final timestamps = <DateTime>[];
+    final seen = <(int, DateTime, LatLng)>{};
+    for (final leg in legs) {
+      for (final row in apiRows(leg['points'])) {
+        final point = routePoint(row);
+        final time = parseGpsTimestamp(
+          row['captured_at'] ?? row['recorded_at'],
+        );
+        if (point != null &&
+            time != null &&
+            seen.add((
+              int.tryParse('${leg['movement_no']}') ?? 0,
+              time,
+              point,
+            ))) {
+          timestamps.add(time);
+        }
+      }
+    }
+    timestamps.sort();
+
     if (geometry.points.isEmpty) {
       return const Text('No GPS points have been uploaded for this route yet.');
     }
@@ -236,6 +310,10 @@ class RecordedRouteMap extends StatelessWidget {
             ),
           ),
         ),
+        if (timestamps.isNotEmpty)
+          Text(
+            '${timestamps.length} GPS points / ${formatPhilippineTimestamp(timestamps.first.toIso8601String())}',
+          ),
         const RouteColorLegend(),
         if (legs.any((leg) => leg['movement_no'] == 1))
           const Text('Outbound leg'),

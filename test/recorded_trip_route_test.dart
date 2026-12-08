@@ -46,6 +46,7 @@ void main() {
   testWidgets('recorded route leaves GPS gaps and trip legs disconnected', (
     tester,
   ) async {
+    var requestCount = 0;
     FlutterSecureStorage.setMockInitialValues({
       '${ApiConfig.storageNamespace}:auth_token': 'route-test',
     });
@@ -73,9 +74,20 @@ void main() {
         ]);
         expect(find.text('Outbound leg'), findsOneWidget);
         expect(find.text('Return leg'), findsOneWidget);
+        expect(find.textContaining('6 GPS points'), findsOneWidget);
+        expect(find.textContaining('Nov 28, 2026 9:00 AM PHT'), findsOneWidget);
+        expect(layer.polylines.first.points.first.latitude, 10.1);
+        await tester.tap(find.text('Refresh recorded route'));
+        await tester.pumpAndSettle();
+        expect(find.byType(PolylineLayer), findsOneWidget);
+        expect(
+          find.text('Unable to refresh. Showing the last loaded route.'),
+          findsOneWidget,
+        );
       },
       () => MockClient((request) async {
         expect(request.url.path, '/api/trips/42/recorded-route');
+        if (++requestCount > 1) return http.Response('Temporary error', 500);
         return http.Response(
           jsonEncode({
             'legs': [
@@ -92,6 +104,7 @@ void main() {
                   },
                 ],
                 'points': [
+                  point(10.2, 1),
                   point(10.1, 0),
                   point(10.2, 1),
                   point(10.3, 6),

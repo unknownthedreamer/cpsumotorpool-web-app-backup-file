@@ -6,15 +6,7 @@ import 'package:latlong2/latlong.dart';
 import 'package:cpsumotorpooladmin/pages/services/auth_service.dart';
 import 'package:cpsumotorpooladmin/services/device_service.dart';
 import 'api_config.dart';
-
-DateTime? _parseUtcTimestamp(Object? value) {
-  if (value is! String || value.trim().isEmpty) return null;
-  final timestamp = value.trim();
-  final hasOffset = RegExp(
-    r'[Tt ].*(?:[zZ]|[+-]\d{2}(?::?\d{2})?)$',
-  ).hasMatch(timestamp);
-  return DateTime.tryParse(hasOffset ? timestamp : '${timestamp}Z')?.toUtc();
-}
+import '../utils/philippine_time.dart';
 
 /// Authentication changes must also clear locations already displayed by a map.
 class GpsAccessException implements Exception {
@@ -63,6 +55,7 @@ class GpsLocation {
     required this.latitude,
     required this.longitude,
     required this.recordedAt,
+    this.uploadSource,
     this.satellites,
     this.tripContextAvailable = false,
     this.trip,
@@ -77,6 +70,7 @@ class GpsLocation {
   final double longitude;
   final int? satellites;
   final DateTime recordedAt;
+  final String? uploadSource;
   final bool tripContextAvailable;
   final GpsTrip? trip;
   final VehicleMovementStatus? movementStatusOverride;
@@ -90,7 +84,12 @@ class GpsLocation {
       (movementStatus == VehicleMovementStatus.unauthorized ||
           movementStatus == VehicleMovementStatus.approvedPreTrip);
 
-  bool get isUnscheduled => tripContextAvailable && trip == null;
+  bool get isRecovered =>
+      uploadSource == 'recovered_lora' || uploadSource == 'recovered_lte';
+
+  bool precedes(GpsLocation other) =>
+      recordedAt.isBefore(other.recordedAt) ||
+      (recordedAt.isAtSameMomentAs(other.recordedAt) && id < other.id);
 
   LatLng get position => LatLng(latitude, longitude);
 
@@ -126,7 +125,7 @@ class GpsLocation {
       longitude: longitude,
       satellites: (json['satellites'] as num?)?.toInt(),
       recordedAt:
-          _parseUtcTimestamp(json['recorded_at']) ??
+          parseGpsTimestamp(json['recorded_at']) ??
           (throw const FormatException('Invalid GPS recording time.')),
       movementStatusOverride: json['movement_status'] == null
           ? null
@@ -136,6 +135,7 @@ class GpsLocation {
           : null,
       movementFresh:
           json['movement'] is Map && (json['movement'] as Map)['fresh'] == true,
+      uploadSource: json['upload_source']?.toString(),
       tripContextAvailable: json.containsKey('trip'),
       trip: json['trip'] is Map<String, dynamic>
           ? GpsTrip.fromJson(json['trip'] as Map<String, dynamic>)
@@ -204,7 +204,7 @@ class TrackedVehicle {
       plate: json['vehicle_plate']?.toString() ?? 'Unknown plate',
       name: json['vehicle_name']?.toString() ?? 'Unknown vehicle',
       availabilityStatus: TrackerAvailability.fromApi(json),
-      lastHeartbeatReceivedAt: _parseUtcTimestamp(
+      lastHeartbeatReceivedAt: parseGpsTimestamp(
         json['last_heartbeat_received_at'],
       ),
     );
@@ -441,12 +441,15 @@ class GpsService {
         throw const FormatException('GPS response belongs to another vehicle.');
       }
 
-      // Save the latest successful GPS response.
-      _cachedLocations[vehicleId] = location;
+      final previous = _cachedLocations[vehicleId];
+      final latest = previous != null && location.precedes(previous)
+          ? previous
+          : location;
+      _cachedLocations[vehicleId] = latest;
 
       _lastLocationRefresh[vehicleId] = DateTime.now();
 
-      return location;
+      return latest;
     }
 
     // Only the controller's explicit no-location response means empty data.
